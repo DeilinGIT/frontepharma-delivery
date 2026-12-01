@@ -3797,22 +3797,76 @@
     }
 
     const installBtn = $("btn-install");
+    const courierInstallBox = $("courier-install-box");
+    const courierInstallBtn = $("btn-courier-install");
+    const courierInstallHelp = $("courier-install-help");
+
+    const isRunningStandalone = () =>
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true;
+
+    const getManualInstallTip = () => {
+      const ua = navigator.userAgent || "";
+      const isIos = /iPhone|iPad|iPod/i.test(ua);
+      const isAndroid = /Android/i.test(ua);
+      if (isIos) {
+        return 'En Safari toca el botón Compartir (cuadrado con flecha hacia arriba) y selecciona "Agregar a inicio".';
+      }
+      if (isAndroid) {
+        return 'En Chrome toca el menú ⋮ arriba a la derecha y elige "Instalar aplicación" o "Agregar a la pantalla principal". Si abriste el enlace desde WhatsApp, primero toca ⋮ → "Abrir en Chrome".';
+      }
+      return 'Abre el menú de tu navegador y elige "Instalar aplicación" o "Agregar a la pantalla de inicio".';
+    };
+
+    const refreshInstallControls = () => {
+      if (isRunningStandalone()) {
+        installBtn.classList.add("hidden");
+        courierInstallBox?.classList.add("hidden");
+        return;
+      }
+
+      if (state.deferredInstallPrompt) {
+        installBtn.classList.remove("hidden");
+        if (courierInstallBtn) courierInstallBtn.textContent = "📲 Instalar app en este celular";
+      } else {
+        installBtn.classList.add("hidden");
+        if (courierInstallBtn) courierInstallBtn.textContent = "📲 Cómo instalar la app en este celular";
+      }
+
+      courierInstallBox?.classList.remove("hidden");
+    };
+
+    const triggerInstall = async () => {
+      if (state.deferredInstallPrompt) {
+        state.deferredInstallPrompt.prompt();
+        await state.deferredInstallPrompt.userChoice;
+        state.deferredInstallPrompt = null;
+        refreshInstallControls();
+        return;
+      }
+
+      if (courierInstallHelp) {
+        courierInstallHelp.textContent = getManualInstallTip();
+        courierInstallHelp.classList.remove("hidden");
+      }
+    };
+
+    refreshInstallControls();
+
     window.addEventListener("beforeinstallprompt", (ev) => {
       ev.preventDefault();
       state.deferredInstallPrompt = ev;
-      installBtn.classList.remove("hidden");
+      courierInstallHelp?.classList.add("hidden");
+      refreshInstallControls();
     });
 
-    installBtn.addEventListener("click", async () => {
-      if (!state.deferredInstallPrompt) return;
-      state.deferredInstallPrompt.prompt();
-      await state.deferredInstallPrompt.userChoice;
-      state.deferredInstallPrompt = null;
-      installBtn.classList.add("hidden");
-    });
+    installBtn.addEventListener("click", triggerInstall);
+    courierInstallBtn?.addEventListener("click", triggerInstall);
 
     window.addEventListener("appinstalled", () => {
+      state.deferredInstallPrompt = null;
       installBtn.classList.add("hidden");
+      courierInstallBox?.classList.add("hidden");
       showToast("App instalada en tu dispositivo.", "success");
     });
   }

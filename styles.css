@@ -1502,8 +1502,18 @@ select:focus {
 
 /* ================= RESPONSIVE MOBILE-FIRST ================= */
 @media (max-width: 860px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .brand-text strong {
+    font-size: 14px;
+  }
+
   .brand-sub,
-  .role-badge {
+  .role-badge,
+  .status-pill {
     display: none;
   }
 
