@@ -1,0 +1,22 @@
+[build]
+  command = "node scripts/generate-env.mjs"
+  publish = "."
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/maps/*.pmtiles"
+  [headers.values]
+    Accept-Ranges = "bytes"
+    Content-Type = "application/octet-stream"
+    Cache-Control = "public, max-age=86400"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"

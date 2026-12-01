@@ -1,0 +1,9 @@
+# Credenciales locales de Supabase
+env.js
+
+# Archivos del sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/

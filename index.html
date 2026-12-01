@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Frontepharma Delivery</title>
+  <meta name="description" content="Sistema de entregas a domicilio para Farmacia Frontepharma en Dajabón, República Dominicana.">
+  <meta name="theme-color" content="#0f766e">
+
+  <!-- PWA / iOS -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Frontepharma">
+
+  <!-- Leaflet CSS local (sin CDN) -->
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">+</span>
+      <div class="brand-text">
+        <strong id="app-title">Frontepharma Delivery</strong>
+        <span class="brand-sub">Dajabón, RD</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span id="realtime-badge" class="status-pill hidden" title="Estado de sincronización en tiempo real">
+        <span class="status-dot"></span>
+        <span id="realtime-text">En vivo</span>
+      </span>
+      <span id="role-badge" class="role-badge hidden"></span>
+      <button id="btn-install" type="button" class="btn btn-light btn-sm hidden">
+        Instalar app
+      </button>
+      <button id="btn-logout" type="button" class="btn btn-light btn-sm hidden">
+        Salir
+      </button>
+    </div>
+  </header>
+
+  <!-- Aviso cuando existe una nueva versión del Service Worker -->
+  <div id="sw-update-banner" class="update-banner hidden" role="status" aria-live="polite">
+    <span>Hay una versión nueva disponible.</span>
+    <button id="btn-sw-update" type="button" class="btn btn-primary btn-sm">
+      Actualizar
+    </button>
+  </div>
+
+  <!-- Aviso cuando falta configurar env.js -->
+  <main id="config-warning" class="auth-shell hidden">
+    <section class="auth-card">
+      <h1>Falta configurar Supabase</h1>
+      <p class="muted">
+        Copia <code>env.example.js</code> como <code>env.js</code> y coloca tu
+        <code>SUPABASE_URL</code> y <code>SUPABASE_ANON_KEY</code>.
+      </p>
+      <p class="muted">
+        Consulta el archivo <code>README.md</code> para ver los pasos completos de configuración y despliegue.
+      </p>
+    </section>
+  </main>
+
+  <!-- Pantalla de inicio de sesión -->
+  <main id="login-view" class="auth-shell hidden">
+    <section class="auth-card">
+      <div class="auth-logo" aria-hidden="true">+</div>
+      <h1>Iniciar sesión</h1>
+      <p class="muted">Accede con tu cuenta de farmacia o de mensajero.</p>
+
+      <form id="login-form" class="stack" novalidate>
+        <div class="field">
+          <label for="login-email">Correo electrónico</label>
+          <input
+            id="login-email"
+            type="email"
+            autocomplete="username"
+            placeholder="correo@frontepharma.com"
+            required
+          >
+        </div>
+
+        <div class="field">
+          <label for="login-password">Contraseña</label>
+          <input
+            id="login-password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Tu contraseña"
+            required
+          >
+        </div>
+
+        <p id="login-error" class="form-error hidden" role="alert"></p>
+
+        <button id="btn-login" type="submit" class="btn btn-primary btn-lg btn-block">
+          Entrar
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Aplicación principal -->
+  <div id="app-view" class="app-shell hidden">
+    <!-- Barra de cambio de vista solo en móvil para mensajeros -->
+    <div id="mobile-view-tabs" class="mobile-tabs hidden" role="tablist" aria-label="Modo de vista">
+      <button type="button" class="tab-btn active" data-view="split" role="tab" aria-selected="true">
+        Dividido
+      </button>
+      <button type="button" class="tab-btn" data-view="list" role="tab" aria-selected="false">
+        Lista
+      </button>
+      <button type="button" class="tab-btn" data-view="map" role="tab" aria-selected="false">
+        Mapa
+      </button>
+    </div>
+
+    <aside id="sidebar" class="sidebar">
+      <!-- ================= VISTA FARMACIA ================= -->
+      <section id="pharmacy-panel" class="panel-stack hidden">
+        <!-- Vista principal de Farmacia (mensajeros en vivo + formulario cliente + lista) -->
+        <div id="pharmacy-main" class="panel-stack">
+          <div class="panel-card" id="pharmacy-couriers-card">
+            <div class="section-head">
+              <h2>Mensajeros</h2>
+              <span id="couriers-online-count" class="count-pill">0 en línea</span>
+            </div>
+            <div id="pharmacy-couriers-list" class="couriers-list" aria-live="polite"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="section-head">
+              <h2 id="form-heading">Registrar cliente</h2>
+              <button id="btn-cancel-edit" type="button" class="btn btn-ghost btn-sm hidden">
+                Cancelar edición
+              </button>
+            </div>
+
+            <form id="client-form" class="stack-sm" novalidate>
+              <div class="field">
+                <label for="client-name">Nombre del cliente *</label>
+                <input
+                  id="client-name"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Ej. María Pérez"
+                  required
+                >
+              </div>
+
+              <div class="field">
+                <label for="client-phone">Teléfono</label>
+                <input
+                  id="client-phone"
+                  type="tel"
+                  maxlength="30"
+                  placeholder="Ej. 809-555-1234"
+                >
+              </div>
+
+              <div class="field">
+                <label for="client-label">Etiqueta de dirección principal *</label>
+                <input
+                  id="client-label"
+                  type="text"
+                  maxlength="60"
+                  value="Casa"
+                  placeholder="Ej. Casa, Negocio..."
+                  required
+                >
+              </div>
+
+              <div class="field">
+                <label for="client-ref">Referencia de dirección principal</label>
+                <input
+                  id="client-ref"
+                  type="text"
+                  maxlength="240"
+                  placeholder="Ej. Casa azul junto al colmado"
+                >
+              </div>
+
+              <div class="field">
+                <label for="client-loc">Ubicación principal (toca el mapa o pega coordenadas / link de Google Maps) *</label>
+                <div class="input-action-row">
+                  <input
+                    id="client-loc"
+                    type="text"
+                    placeholder="19.5499, -71.7083 o enlace de Google Maps"
+                    autocomplete="off"
+                  >
+                  <button id="btn-parse-loc" type="button" class="btn btn-secondary btn-sm" title="Extraer coordenadas del texto pegado">
+                    Ubicar
+                  </button>
+                </div>
+                <div class="loc-helpers">
+                  <span id="loc-status" class="helper-text">Toca un punto en el mapa para marcar la dirección principal.</span>
+                  <button id="btn-my-loc" type="button" class="link-btn">Usar mi GPS</button>
+                </div>
+              </div>
+
+              <p class="privacy-note">
+                Privacidad: guarda solo datos de contacto y dirección. No anotes medicamentos.
+              </p>
+
+              <div class="row">
+                <button id="btn-save-client" type="submit" class="btn btn-primary btn-block">
+                  Guardar cliente
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="panel-card">
+            <div class="section-head">
+              <h2>Clientes</h2>
+              <span id="pharmacy-count" class="count-pill">0</span>
+            </div>
+
+            <div id="courier-filter-banner" class="courier-filter-banner hidden">
+              <span id="courier-filter-text"></span>
+              <button id="btn-clear-courier-filter" type="button" class="btn btn-secondary btn-sm">
+                Ver todos
+              </button>
+            </div>
+
+            <div class="field">
+              <label for="pharmacy-search" class="sr-only">Buscar por nombre o teléfono</label>
+              <input
+                id="pharmacy-search"
+                type="search"
+                placeholder="Buscar por nombre o teléfono..."
+                autocomplete="off"
+              >
+            </div>
+
+            <div class="filter-pills" role="group" aria-label="Filtrar por estado">
+              <button type="button" class="pill-btn active" data-filter="todos">Todos</button>
+              <button type="button" class="pill-btn" data-filter="pendiente">Pendientes</button>
+              <button type="button" class="pill-btn" data-filter="guardado">Guardados</button>
+            </div>
+
+            <div id="pharmacy-list" class="card-list" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <!-- Subpanel: Gestionar direcciones de un cliente -->
+        <div id="addresses-panel" class="panel-stack hidden">
+          <div class="panel-card">
+            <div class="section-head">
+              <div>
+                <span class="subpanel-kicker">Direcciones guardadas</span>
+                <h2 id="addr-client-name">Cliente</h2>
+              </div>
+              <button id="btn-addr-back" type="button" class="btn btn-secondary btn-sm">
+                ← Volver
+              </button>
+            </div>
+
+            <div id="addr-list" class="card-list" aria-live="polite"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="section-head">
+              <h2 id="addr-form-heading">Agregar dirección</h2>
+              <button id="btn-addr-cancel-edit" type="button" class="btn btn-ghost btn-sm hidden">
+                Cancelar edición
+              </button>
+            </div>
+
+            <form id="addr-form" class="stack-sm" novalidate>
+              <div class="field">
+                <label for="addr-label">Etiqueta *</label>
+                <input
+                  id="addr-label"
+                  type="text"
+                  maxlength="60"
+                  placeholder="Ej. Trabajo, Casa de mamá, Tienda..."
+                  required
+                >
+              </div>
+
+              <div class="field">
+                <label for="addr-ref">Referencia de dirección</label>
+                <input
+                  id="addr-ref"
+                  type="text"
+                  maxlength="240"
+                  placeholder="Ej. Edificio gris frente al parque"
+                >
+              </div>
+
+              <div class="field">
+                <label for="addr-loc">Ubicación (toca el mapa o pega coordenadas / link) *</label>
+                <div class="input-action-row">
+                  <input
+                    id="addr-loc"
+                    type="text"
+                    placeholder="19.5499, -71.7083 o enlace de Google Maps"
+                    autocomplete="off"
+                  >
+                  <button id="btn-addr-parse-loc" type="button" class="btn btn-secondary btn-sm">
+                    Ubicar
+                  </button>
+                </div>
+                <div class="loc-helpers">
+                  <span id="addr-loc-status" class="helper-text">Toca un punto en el mapa para ubicar esta dirección.</span>
+                  <button id="btn-addr-my-loc" type="button" class="link-btn">Usar mi GPS</button>
+                </div>
+              </div>
+
+              <label class="checkbox-row">
+                <input id="addr-principal" type="checkbox">
+                <span>Marcar como dirección principal</span>
+              </label>
+
+              <p class="privacy-note">
+                Privacidad: guarda solo referencias de ubicación. No anotes medicamentos.
+              </p>
+
+              <button id="btn-save-addr" type="submit" class="btn btn-primary btn-block">
+                Guardar dirección
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Subpanel: Paso para elegir destino, turno y mensajero al enviar a delivery -->
+        <div id="dispatch-panel" class="panel-stack hidden">
+          <div class="panel-card">
+            <div class="section-head">
+              <div>
+                <span class="subpanel-kicker" id="dispatch-heading">Enviar a delivery</span>
+                <h2 id="dispatch-client-name">Cliente</h2>
+              </div>
+              <button id="btn-dispatch-back" type="button" class="btn btn-secondary btn-sm">
+                ← Volver
+              </button>
+            </div>
+
+            <form id="dispatch-form" class="stack" novalidate>
+              <div class="stack-sm">
+                <span class="step-label">1. Elige el destino de esta entrega</span>
+                <div id="dispatch-dest-options" class="dest-options" role="radiogroup" aria-label="Destino de entrega"></div>
+              </div>
+
+              <div id="dispatch-custom-box" class="custom-dest-box stack-sm hidden">
+                <div id="dispatch-custom-label-field" class="field">
+                  <label id="dispatch-custom-label-title" for="dispatch-custom-label">Etiqueta de esta ubicación</label>
+                  <input
+                    id="dispatch-custom-label"
+                    type="text"
+                    maxlength="60"
+                    placeholder="Ej. Trabajo, Casa de mamá, Parque..."
+                  >
+                </div>
+
+                <div class="field">
+                  <label for="dispatch-custom-ref">Referencia de la dirección *</label>
+                  <input
+                    id="dispatch-custom-ref"
+                    type="text"
+                    maxlength="240"
+                    placeholder="Ej. Portón verde frente a la farmacia"
+                  >
+                </div>
+
+                <div class="field">
+                  <label for="dispatch-custom-loc">Ubicación del destino (toca el mapa o pega coordenadas / link) *</label>
+                  <div class="input-action-row">
+                    <input
+                      id="dispatch-custom-loc"
+                      type="text"
+                      placeholder="19.5499, -71.7083 o enlace de Google Maps"
+                      autocomplete="off"
+                    >
+                    <button id="btn-dispatch-parse-loc" type="button" class="btn btn-secondary btn-sm">
+                      Ubicar
+                    </button>
+                  </div>
+                  <div class="loc-helpers">
+                    <span id="dispatch-loc-status" class="helper-text">Toca el mapa para marcar el destino de esta entrega.</span>
+                    <button id="btn-dispatch-my-loc" type="button" class="link-btn">Usar mi GPS</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dispatch-box">
+                <span class="step-label">2. Elige turno y mensajero</span>
+                <div class="dispatch-selects">
+                  <select id="dispatch-turno" aria-label="Turno"></select>
+                  <select id="dispatch-mensajero" aria-label="Mensajero"></select>
+                </div>
+              </div>
+
+              <button id="btn-confirm-dispatch" type="submit" class="btn btn-primary btn-lg btn-block">
+                Confirmar envío a delivery
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= VISTA MENSAJERO ================= -->
+      <section id="courier-panel" class="panel-stack hidden">
+        <!-- Indicador de conexión y sincronización offline -->
+        <div id="courier-sync-bar" class="sync-bar is-online" role="status" aria-live="polite">
+          <div class="sync-bar-main">
+            <span class="sync-dot"></span>
+            <strong id="courier-sync-label">En línea</strong>
+          </div>
+          <span id="courier-sync-sub" class="sync-bar-sub"></span>
+        </div>
+
+        <!-- Avisos de conflictos al sincronizar entregas offline -->
+        <div id="courier-sync-notices" class="stack-sm hidden" role="alert"></div>
+
+        <div class="panel-card courier-header-card">
+          <div class="courier-identity-row">
+            <div>
+              <span class="subpanel-kicker">Mensajero</span>
+              <h2 id="courier-identity-name" class="courier-identity-name">Mensajero</h2>
+            </div>
+            <span id="courier-identity-turno" class="count-pill"></span>
+          </div>
+
+          <!-- Indicador activo de ubicación compartida -->
+          <div id="tracking-banner" class="tracking-banner hidden" role="status" aria-live="polite">
+            <div class="tracking-banner-head">
+              <span class="pulse-dot"></span>
+              <strong>Compartiendo ubicación</strong>
+            </div>
+            <span id="tracking-meta" class="tracking-meta">Obteniendo señal GPS...</span>
+          </div>
+
+          <!-- Errores claros de GPS -->
+          <p id="tracking-error" class="form-error hidden" role="alert"></p>
+
+          <!-- Explicación de permiso antes de pedir GPS -->
+          <div id="gps-consent-box" class="gps-consent-box hidden">
+            <strong>Permiso de ubicación</strong>
+            <p class="muted">
+              Usaremos tu ubicación GPS solo mientras tu turno esté activo para que la farmacia vea dónde vas y coordine las entregas. No se guarda historial de recorridos y puedes detenerlo en cualquier momento.
+            </p>
+            <div class="row">
+              <button id="btn-gps-confirm" type="button" class="btn btn-primary btn-lg" style="flex: 1">
+                Aceptar e iniciar turno
+              </button>
+              <button id="btn-gps-cancel" type="button" class="btn btn-secondary btn-lg">
+                Cancelar
+              </button>
+            </div>
+          </div>
+
+          <!-- Interruptor grande de turno -->
+          <button id="btn-shift-toggle" type="button" class="btn btn-primary btn-xl btn-block">
+            ▶ Iniciar turno
+          </button>
+
+          <!-- Descarga de mapa PMTiles para uso sin conexión -->
+          <div class="offline-map-box">
+            <div class="offline-map-head">
+              <span class="offline-map-title">Mapa sin internet (Dajabón)</span>
+              <span id="offline-map-status" class="tag">Sin descargar</span>
+            </div>
+            <div id="offline-map-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="offline-map-progress-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <span id="offline-map-progress-text" class="helper-text">Preparando descarga...</span>
+            </div>
+            <button id="btn-download-map" type="button" class="btn btn-secondary btn-block">
+              Descargar mapa para usar sin internet
+            </button>
+          </div>
+
+          <div class="courier-summary">
+            <div>
+              <span class="summary-label">Entregas pendientes</span>
+              <strong id="courier-pending-count" class="summary-number">0</strong>
+            </div>
+            <button id="btn-courier-fit" type="button" class="btn btn-secondary btn-sm">
+              Ver todas en mapa
+            </button>
+          </div>
+        </div>
+
+        <div id="courier-list" class="card-list" aria-live="polite"></div>
+      </section>
+    </aside>
+
+    <section class="map-pane" aria-label="Mapa de ubicaciones">
+      <div id="map"></div>
+      <button id="btn-center-map" type="button" class="map-fab" title="Centrar en Dajabón">
+        Centrar Dajabón
+      </button>
+    </section>
+  </div>
+
+  <!-- Contenedor de notificaciones breves -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Dependencias locales (sin CDNs, 100% compatibles con modo offline) -->
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/pmtiles.js"></script>
+  <script src="vendor/protomaps-leaflet.js"></script>
+  <script src="vendor/supabase.min.js"></script>
+
+  <!-- Configuración, credenciales, almacenamiento offline y aplicación -->
+  <script src="config.js"></script>
+  <script src="env.js" onerror="window.__ENV_MISSING__ = true"></script>
+  <script src="offline-db.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
