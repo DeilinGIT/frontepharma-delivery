@@ -10,11 +10,12 @@
   "use strict";
 
   const DB_NAME = "frontepharma_offline_db";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
 
   const STORES = {
     DELIVERIES: "deliveries",
     QUEUE: "delivery_queue",
+    LOCATIONS: "location_queue",
     META: "meta"
   };
 
@@ -38,6 +39,9 @@
         }
         if (!db.objectStoreNames.contains(STORES.QUEUE)) {
           db.createObjectStore(STORES.QUEUE, { keyPath: "cliente_id" });
+        }
+        if (!db.objectStoreNames.contains(STORES.LOCATIONS)) {
+          db.createObjectStore(STORES.LOCATIONS, { keyPath: "cliente_id" });
         }
         if (!db.objectStoreNames.contains(STORES.META)) {
           db.createObjectStore(STORES.META, { keyPath: "key" });
@@ -136,6 +140,36 @@
     await runTx(STORES.QUEUE, "readwrite", (store) => store.clear());
   }
 
+  // ---- Cola local de ubicaciones agregadas por el mensajero sin conexión ----
+
+  async function enqueueLocationAction(entry) {
+    await runTx(STORES.LOCATIONS, "readwrite", (store) => {
+      store.put({
+        ...entry,
+        queued_at: entry.queued_at || new Date().toISOString(),
+        attempts: Number.isFinite(entry.attempts) ? entry.attempts : 0
+      });
+    });
+  }
+
+  async function getQueuedLocationActions() {
+    const all = await runTx(STORES.LOCATIONS, "readonly", (store) => store.getAll());
+    if (!Array.isArray(all)) return [];
+    return all.sort((a, b) => String(a.queued_at || "").localeCompare(String(b.queued_at || "")));
+  }
+
+  async function removeQueuedLocationAction(clienteId) {
+    await runTx(STORES.LOCATIONS, "readwrite", (store) => store.delete(clienteId));
+  }
+
+  async function updateQueuedLocationAction(entry) {
+    await runTx(STORES.LOCATIONS, "readwrite", (store) => store.put(entry));
+  }
+
+  async function clearLocationQueue() {
+    await runTx(STORES.LOCATIONS, "readwrite", (store) => store.clear());
+  }
+
   // ---- Metadatos (sesión offline, última sincronización, IDs conocidos) ----
 
   async function setMeta(key, value) {
@@ -155,6 +189,7 @@
     await Promise.all([
       clearCourierDeliveries(),
       clearQueue(),
+      clearLocationQueue(),
       runTx(STORES.META, "readwrite", (store) => store.clear())
     ]);
   }
@@ -168,6 +203,11 @@
     removeQueuedAction,
     updateQueuedAction,
     clearQueue,
+    enqueueLocationAction,
+    getQueuedLocationActions,
+    removeQueuedLocationAction,
+    updateQueuedLocationAction,
+    clearLocationQueue,
     setMeta,
     getMeta,
     deleteMeta,

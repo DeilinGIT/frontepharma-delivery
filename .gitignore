@@ -1,5 +1,6 @@
-# Credenciales locales de Supabase
+# Credenciales locales de Supabase y respaldos locales
 env.js
+supa_base/
 
 # Archivos del sistema / editor
 .DS_Store

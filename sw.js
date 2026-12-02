@@ -1,4 +1,4 @@
-const APP_CACHE_VERSION = "v7";
+const APP_CACHE_VERSION = "v21";
 const APP_CACHE_NAME = `frontepharma-app-${APP_CACHE_VERSION}`;
 const MAP_CACHE_NAME = "frontepharma-map-v1";
 
@@ -8,6 +8,7 @@ const APP_SHELL = [
   "./styles.css",
   "./config.js",
   "./offline-db.js",
+  "./map-kit.js",
   "./app.js",
   "./manifest.json",
   "./vendor/leaflet.css",

@@ -2,7 +2,9 @@
 
 Aplicación web instalable (**PWA**) para gestionar las entregas a domicilio de **Farmacia Frontepharma** en **Dajabón, República Dominicana**.
 
-- **Farmacia (PC, con conexión):** registra clientes con dirección principal y múltiples direcciones guardadas (`Casa`, `Trabajo`, `Casa de mamá`, etc.), busca clientes, envía pedidos eligiendo el destino y ve en el panel **Mensajeros** y en el mapa PMTiles la ubicación en tiempo real de cada mensajero activo.
+- **Farmacia (PC, con conexión):** organizada en dos pestañas en la barra superior (recordadas en el hash de la URL):
+  - **Logística (`#logistica`):** mapa casi a pantalla completa con panel lateral estrecho y 3 secciones plegables (**Nuevo pedido**, **Mensajeros** en vivo y **Entregas pendientes** numeradas). En este mapa solo aparecen los mensajeros activos y las entregas pendientes.
+  - **Clientes (`#clientes`):** pantalla de gestión sin mapa grande con buscador, tabla de clientes con sus direcciones, botón **Hacer pedido** (lleva a Logística con el cliente ya seleccionado) y ventana modal con mapa embebido para crear/editar clientes y direcciones.
 - **Mensajeros (Celular, con soporte offline completo):** cada mensajero inicia sesión con su cuenta individual (`app_metadata`), puede descargar el mapa PMTiles de Dajabón para usarlo sin internet, ver sus entregas y su punto GPS sin conexión, llamar, abrir Google Maps y marcar **Entregado** offline (con sincronización automática y detección de conflictos al recuperar la señal).
 - **Mapa propio sin CDNs ni tiles externos:** usa **Leaflet + `protomaps-leaflet` + `pmtiles`** con un archivo PMTiles propio de Dajabón (`maps/dajabon.pmtiles`) y todas las librerías servidas localmente desde `vendor/`.
 - **Tiempo real y privacidad:** todos los cambios se sincronizan al instante con **Supabase Realtime**. Nunca se guardan medicamentos ni historial de recorridos (solo la última posición del mensajero mientras su turno está activo).
@@ -15,7 +17,8 @@ Aplicación web instalable (**PWA**) para gestionar las entregas a domicilio de 
 delivery_fast/
 ├── index.html                  # Interfaz principal (sin CDNs externos)
 ├── styles.css                  # Estilos limpios y mobile-first
-├── app.js                      # Lógica de la app, mapa PMTiles, GPS/Wake Lock, cola offline y Realtime
+├── app.js                      # Lógica de la app (Logística, Clientes, Mensajero, GPS/Wake Lock y Realtime)
+├── map-kit.js                  # Módulo reutilizable de mapa (Leaflet + protomaps-leaflet + PMTiles + selector de ubicación)
 ├── offline-db.js               # Almacenamiento IndexedDB (copia de entregas y cola offline del mensajero)
 ├── config.js                   # Constantes editables: turnos, mensajeros, centro y ruta PMTiles
 ├── env.example.js              # Plantilla para las credenciales de Supabase
@@ -25,6 +28,8 @@ delivery_fast/
 ├── setup.sql                   # Script SQL completo para instalación nueva
 ├── migration_direcciones.sql   # Migración segura: múltiples direcciones y destinos por entrega
 ├── migration_ubicaciones.sql   # Migración segura: seguimiento en vivo de mensajeros
+├── migration_ubicacion_mensajero.sql # Migración segura: pedidos sin ubicación y RPC de captura del mensajero
+├── migration_pago_entrega.sql  # Migración segura: información de pago opcional en RD$ y protección RLS
 ├── maps/
 │   └── dajabon.pmtiles         # Mapa vectorial offline de Dajabón y alrededores (~3.2 MB)
 ├── vendor/                     # Librerías locales (Leaflet, Supabase JS, PMTiles y Protomaps-Leaflet)
@@ -54,9 +59,11 @@ Esto creará automáticamente:
 - La publicación de **Realtime** sobre las tres tablas.
 
 ### Si ya tenías la app funcionando (migraciones sin perder datos)
-Ejecuta en **SQL Editor → New query → Run**, en este orden (si ya ejecutaste `migration_direcciones.sql` antes, solo ejecuta el paso 2):
+Ejecuta en **SQL Editor → New query → Run**, en este orden (si ya ejecutaste las anteriores, ejecuta solo las que te falten):
 1. [`migration_direcciones.sql`](migration_direcciones.sql) — agrega múltiples direcciones y destinos por entrega sin borrar clientes.
 2. [`migration_ubicaciones.sql`](migration_ubicaciones.sql) — agrega la tabla `ubicaciones_mensajeros`, sus políticas RLS y Realtime sin tocar las tablas existentes.
+3. [`migration_ubicacion_mensajero.sql`](migration_ubicacion_mensajero.sql) — permite crear clientes/pedidos sin ubicación, agrega campos de origen/verificación en `direcciones` y crea el RPC seguro `guardar_ubicacion_entrega` para que el mensajero capture la ubicación en la calle sin editar otros datos.
+4. [`migration_pago_entrega.sql`](migration_pago_entrega.sql) — agrega los campos opcionales `pago_metodo`, `pago_total`, `pago_efectivo_recibido` y `pago_transferencia_confirmada` en `clientes` (en `RD$`, sin números de tarjeta ni datos bancarios) y refuerza la política RLS para que el mensajero solo los lea y los limpie al marcar la entrega como entregada.
 
 ---
 
@@ -99,6 +106,8 @@ where email = 'mensajero4@frontepharma.com';
 
 > **Importante:** después de asignar o cambiar el rol, nombre o turno de un usuario, ese usuario **debe cerrar sesión y volver a entrar** para que su token JWT se actualice y el cambio se aplique.
 
+> **Privacidad del inicio de sesión:** por comodidad, la app guarda únicamente el último correo utilizado localmente en el dispositivo (`localStorage`, clave `ultimo_correo`). La contraseña nunca se guarda en la app (si el usuario lo desea, puede usar el gestor de contraseñas propio de su navegador). Para borrar el correo recordado, pulsa **Usar otra cuenta** debajo del formulario de acceso o limpia los datos del sitio en el navegador.
+
 ---
 
 ## Nota sobre el seguimiento en vivo y el modo offline del mensajero (PWA)
@@ -108,8 +117,16 @@ where email = 'mensajero4@frontepharma.com';
 - La parte de **Mensajero** funciona sin conexión a internet:
   1. **Mapa offline:** pulsa **Descargar mapa para usar sin internet** una vez con Wi-Fi o datos. El archivo `maps/dajabon.pmtiles` (~3.2 MB) queda guardado en la caché del celular y el Service Worker responde peticiones HTTP `Range` (`206 Partial Content`) localmente.
   2. **Entregas en IndexedDB:** cada vez que el mensajero abre la app con señal, se sincronizan sus entregas pendientes, se guarda una copia local en IndexedDB y se avisa si llegaron entregas nuevas.
-  3. **Cola local de "Entregado":** marcar una entrega como completada sin conexión guarda la acción en una cola local (sin duplicados). Al volver la conexión se envía automáticamente a Supabase con reintentos. Si la farmacia reasignó o cambió el destino mientras tanto, **no se sobrescribe** y se muestra un aviso al mensajero.
+  3. **Cola local de "Entregado" y ubicaciones en la calle:** marcar una entrega como completada o agregar la ubicación faltante de una entrega sin conexión guarda la acción en colas locales de IndexedDB (`location_queue` y `delivery_queue`, sin duplicados). Al volver la conexión se sincronizan automáticamente en orden (primero la ubicación por RPC `guardar_ubicacion_entrega` y luego las entregas) con detección de conflictos.
   4. **Seguimiento GPS en vivo:** solo funciona con la app abierta en pantalla (usa **Screen Wake Lock** para evitar que se apague). Sin señal, el envío a Supabase se pausa automáticamente sin acumular historial de recorridos, pero el punto azul de GPS sigue visible en el mapa offline; al volver la conexión se retoma enviando solo la ubicación actual.
+
+### Pedidos sin ubicación y verificación
+- **Farmacia:** puedes registrar clientes/direcciones solo con referencia (sin ubicación) o elegir **Sin ubicación todavía** al crear un pedido. Esas entregas aparecen en **Logística** marcadas como **Sin ubicación** (sin pin en el mapa) y se convierten automáticamente en marcadores numerados cuando el mensajero captura la ubicación. Las ubicaciones agregadas por un mensajero aparecen en **Clientes** como **Agregada por mensajero · por verificar**, con botones **Verificar** y **Corregir en mapa**.
+- **Mensajero:** las entregas sin ubicación muestran **Sin ubicación** y el botón **📍 Agregar ubicación** (en lugar de **Navegar**), permitiendo usar GPS de alta precisión (con aviso si la precisión supera 50 m) o colocar un pin arrastrable en el mapa. Si la entrega ya tiene ubicación, el mensajero no puede modificarla.
+
+### Información de pago opcional por pedido (RD$)
+- **Farmacia:** en **Nuevo pedido** o al editar un pedido pendiente puedes indicar de forma opcional y por separado el método (**Efectivo**, **Tarjeta** o **Transferencia**), el **Total a cobrar (RD$)** y, si es efectivo, el monto con que paga el cliente (con botones rápidos **Justo**, **500**, **1,000**, **2,000** y cálculo de devuelta en vivo). En transferencias pendientes puedes pulsar **Marcar transferencia confirmada** para actualizar al mensajero al instante. Nunca se almacenan números de tarjeta ni cuentas bancarias.
+- **Mensajero:** ve solo los datos cargados (sin espacios vacíos) en la lista, en la ventana emergente del mapa y también **sin conexión** (guardados en IndexedDB). No puede editar los campos de pago; al marcar **Entregado** (un solo toque), los campos `pago_*` se limpian junto con `destino_*`.
 
 ### Navegación sin señal en Google Maps (paso obligatorio en cada celular)
 El botón **🧭 Navegar** abre Google Maps con las coordenadas del destino. Para que la navegación giro a giro funcione incluso en zonas sin señal en Dajabón, cada mensajero debe descargar el área en Google Maps:
@@ -230,12 +247,21 @@ Luego abre `http://localhost:8080` en tu navegador.
 
 ## 7. Instalar la PWA en el celular del mensajero
 
-- **Android (Chrome):** abre la URL publicada → pulsa el botón **Instalar app** en la barra superior (o menú `⋮` → **Agregar a la pantalla principal**).
-- **iPhone (Safari):** abre la URL publicada → pulsa el botón **Compartir** → **Agregar a inicio**.
+La app sigue siendo totalmente instalable (`manifest.json` y `sw.js` activos), pero no muestra avisos ni botones de instalación dentro de la pantalla del mensajero para mantener la interfaz limpia. Para instalarla en cada teléfono:
+
+- **Android (Chrome):**
+  1. Abre la URL publicada directamente en **Google Chrome** *(si te pasaron el enlace por WhatsApp, toca el menú `⋮` arriba a la derecha → **Abrir en Chrome**)*.
+  2. Toca el menú **`⋮`** arriba a la derecha → **Instalar aplicación** (o **Agregar a la pantalla principal**).
+  3. Confirma **Instalar** y se creará el ícono **Frontepharma** en el inicio del celular.
+- **iPhone / iPad (Safari):**
+  1. Abre la URL publicada en **Safari**.
+  2. Toca el botón **Compartir** (cuadrado con flecha hacia arriba) en la barra inferior.
+  3. Selecciona **Agregar a inicio** y confirma **Agregar**.
 
 ---
 
 ## Uso rápido del día a día
 
-1. **Farmacia:** inicia sesión en la PC → en el panel **Mensajeros** ves quién está en línea, sin señal o desconectado y al tocar un mensajero el mapa se centra en él y muestra sus entregas pendientes → registra clientes/direcciones y pulsa **Enviar a delivery** eligiendo el destino, turno y mensajero.
-2. **Mensajero:** abre la app instalada en el celular con su cuenta individual → pulsa **▶ Iniciar turno** para comenzar a compartir su ubicación (y **⏹ Terminar turno** al finalizar) → revisa la etiqueta/referencia del destino (con alerta si es una **dirección diferente a la habitual**) → toca **🧭 Navegar**, **📞 Llamar** y **✅ Entregado**.
+1. **Farmacia — Pestaña Logística (`#logistica`):** consulta en tiempo real qué mensajeros están en línea, sin señal o desconectados (al tocar uno el mapa se centra en él), revisa las entregas pendientes numeradas (**Reasignar** / **Quitar ruta**) y usa **+ Nuevo pedido** para buscar un cliente, elegir su destino (guardado u otra ubicación) y asignarlo a un turno y mensajero.
+2. **Farmacia — Pestaña Clientes (`#clientes`):** busca, registra, edita o borra clientes y sus múltiples direcciones desde el modal con mapa embebido, o pulsa **Hacer pedido** para saltar directo a Logística con ese cliente seleccionado.
+3. **Mensajero:** abre la app instalada con su cuenta individual → pulsa **▶ Iniciar turno** (empieza de inmediato y muestra el indicador compacto **Compartiendo ubicación**) → revisa sus entregas y toca **🧭 Navegar**, **📞 Llamar** y **✅ Entregado**. Para finalizar el turno o cerrar sesión, toca el menú **`⋮`** en la esquina superior derecha (**Terminar turno** o **Cerrar sesión**; al cerrar sesión el seguimiento siempre se detiene automáticamente). Si pasa 30 minutos sin entregas pendientes con el turno activo, aparece un aviso discreto opcional para terminar el turno.
