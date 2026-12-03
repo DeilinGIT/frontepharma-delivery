@@ -772,12 +772,22 @@ select:focus {
   gap: 8px;
 }
 
-.delivery-actions .btn-delivered {
+.delivery-actions .btn-delivered,
+.delivery-actions .btn-call-full {
   grid-column: 1 / -1;
 }
 
-.delivery-actions.no-phone .btn-nav {
+.delivery-actions.no-phone:not(.has-apple-maps) .btn-nav {
   grid-column: 1 / -1;
+}
+
+.btn-apple-maps {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.btn-apple-maps:hover {
+  background: #0f172a;
 }
 
 .empty-state {
@@ -2336,6 +2346,105 @@ select:focus {
   min-height: 46px;
 }
 
+/* Controles superiores derechos del mensajero: Capas (Mapa/Satélite) y Brújula */
+.courier-map-top-controls {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 410;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.courier-map-top-controls.modal-top-controls {
+  top: 8px;
+  right: 10px;
+  gap: 6px;
+}
+
+.map-layer-btn {
+  pointer-events: auto;
+  min-height: 38px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--shadow-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+  max-width: 210px;
+}
+
+.map-layer-btn:hover {
+  background: #ffffff;
+}
+
+.map-layer-btn:active {
+  background: var(--surface-soft);
+}
+
+.map-layer-btn.is-satellite-active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.map-layer-btn:disabled {
+  opacity: 0.85;
+  background: rgba(241, 245, 249, 0.95);
+  color: #475569;
+  cursor: default;
+  font-size: 12px;
+}
+
+.map-compass-btn .compass-needle {
+  transition: transform 0.08s linear;
+  transform-origin: center;
+}
+
+/* Alto contraste sobre vista satelital (etiquetas, atribución, marcadores y GPS) */
+.leaflet-container.is-satellite .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  font-size: 9.5px;
+  line-height: 1.25;
+  padding: 2px 6px;
+  font-weight: 500;
+  border-top-left-radius: 6px;
+}
+
+.leaflet-container.is-satellite .leaflet-control-attribution a {
+  color: #0f766e;
+  font-weight: 700;
+}
+
+.map-pane.has-satellite .map-center-controls,
+.map-pane.has-satellite .courier-map-controls {
+  bottom: 48px;
+}
+
+.add-loc-map-wrap.has-satellite .modal-zoom-controls {
+  bottom: 46px;
+}
+
+.leaflet-container.is-satellite .pin-bubble {
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.72), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.leaflet-container.is-satellite .self-gps-dot {
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.55), 0 0 0 8px rgba(59, 130, 246, 0.45);
+}
+
 #add-loc-map {
   width: 100%;
   height: 100%;
@@ -2696,7 +2805,7 @@ select:focus {
   grid-column: 1 / -1;
 }
 
-.courier-popup-actions.no-phone .popup-btn-nav {
+.courier-popup-actions.no-phone:not(.has-apple-maps) .popup-btn-nav {
   grid-column: 1 / -1;
 }
 

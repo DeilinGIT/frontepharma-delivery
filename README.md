@@ -32,7 +32,7 @@ delivery_fast/
 ├── migration_pago_entrega.sql  # Migración segura: información de pago opcional en RD$ y protección RLS
 ├── maps/
 │   └── dajabon.pmtiles         # Mapa vectorial offline de Dajabón y alrededores (~3.2 MB)
-├── vendor/                     # Librerías locales (Leaflet, Supabase JS, PMTiles y Protomaps-Leaflet)
+├── vendor/                     # Librerías locales (Leaflet, leaflet-rotate, Supabase JS, PMTiles y Protomaps-Leaflet)
 ├── scripts/
 │   └── generate-env.mjs        # Script para generar env.js con variables de entorno en Netlify/Vercel
 └── icons/
@@ -183,18 +183,38 @@ Los cambios se reflejan automáticamente tanto en la vista de Farmacia como en e
 
 ---
 
-## 4. Configurar las claves de Supabase
+### Rotación del mapa y vista satelital (solo Mensajero y modal "Agregar ubicación")
+- **Rotación con dos dedos:** el mapa del mensajero y el modal **Agregar ubicación** permiten girar el mapa con dos dedos (`vendor/leaflet-rotate.js`, servido localmente sin CDN). Al rotar aparece un botón brújula pequeño en la esquina superior derecha para volver a **Norte arriba** con un toque. Al abrir la app el mapa siempre inicia con el norte arriba (no se guarda la rotación).
+- **Vista satelital (Esri World Imagery):** botón discreto de capas en la esquina superior derecha para alternar entre **Mapa** (por defecto) y **Satélite**, recordando la última capa elegida en `localStorage`.
+  - Requiere conexión a internet y una clave `ARCGIS_API_KEY` en las variables de entorno. Sin internet el botón queda desactivado con **"Satélite requiere internet"** y, si se pierde la señal estando en satélite, vuelve automáticamente al mapa normal sin errores.
+  - El Service Worker (`sw.js`) **nunca intercepta ni almacena en caché** los tiles satelitales de Esri/ArcGIS.
 
+---
+
+## 4. Configurar las claves de Supabase y ArcGIS (Satélite)
+
+### Supabase (obligatorio)
 1. En Supabase ve a **Project Settings** → **API** (o **Data API / API Keys**).
 2. Copia:
    - **Project URL** (`https://xxxx.supabase.co`)
    - **anon / public key** (clave pública para navegador; la seguridad real la aplican Supabase Auth y las políticas RLS de `setup.sql`).
-3. Para probar en tu PC, abre `env.js` (o copia `env.example.js` como `env.js`) y pega ambos valores:
+
+### ArcGIS Developers — Vista satelital Esri World Imagery (opcional)
+1. Crea una cuenta gratuita en [developers.arcgis.com](https://developers.arcgis.com) (**Sign up for a free ArcGIS Developer account**).
+2. Entra al **Dashboard** → **API Keys** → **New API Key** (o **Credentials** → **New item** → **API key credentials**).
+3. Asigna un nombre (por ejemplo `Frontepharma Delivery`), habilita únicamente el permiso **Basemaps** (mapas base / `World Imagery`) y restringe el **Referer** a tu dominio publicado (por ejemplo `https://tu-sitio.netlify.app/*` y `http://localhost:8080/*` para pruebas locales).
+4. Copia la clave generada (`ARCGIS_API_KEY`) y **nunca la escribas directamente en el código fuente**.
+
+> **Aviso sobre los términos de uso de Esri:** antes de activar la vista satelital en producción, revisa los [términos de uso de ArcGIS Platform / Esri](https://developers.arcgis.com/documentation/mapping-apis-and-services/deployment/terms-of-use/) para verificar los límites gratuitos mensuales de tiles, el uso permitido en aplicaciones comerciales y los requisitos de atribución. La app muestra automáticamente la atribución completa de Esri y sus proveedores de datos y no guarda en caché los tiles satelitales.
+
+### Archivo local `env.js`
+Para probar en tu PC, abre `env.js` (o copia `env.example.js` como `env.js`) y pega los valores:
 
 ```js
 window.ENV = {
   SUPABASE_URL: "https://tu-proyecto.supabase.co",
-  SUPABASE_ANON_KEY: "tu-anon-key"
+  SUPABASE_ANON_KEY: "tu-anon-key",
+  ARCGIS_API_KEY: "tu-arcgis-api-key"
 };
 ```
 
@@ -229,6 +249,7 @@ Luego abre `http://localhost:8080` en tu navegador.
 4. En **Site configuration → Environment variables**, agrega:
    - `SUPABASE_URL` = tu Project URL
    - `SUPABASE_ANON_KEY` = tu anon public key
+   - `ARCGIS_API_KEY` = tu clave de API de ArcGIS Developers *(opcional, para habilitar la vista satelital)*
 5. Haz clic en **Deploy site**.
 
 ### Opción B: Vercel (con variables de entorno)
@@ -237,7 +258,7 @@ Luego abre `http://localhost:8080` en tu navegador.
    - **Framework Preset:** `Other`
    - **Build Command:** `node scripts/generate-env.mjs`
    - **Output Directory:** `.`
-3. En **Environment Variables**, agrega `SUPABASE_URL` y `SUPABASE_ANON_KEY`.
+3. En **Environment Variables**, agrega `SUPABASE_URL`, `SUPABASE_ANON_KEY` y (opcional) `ARCGIS_API_KEY`.
 4. Haz clic en **Deploy**.
 
 ### Opción C: GitHub Pages

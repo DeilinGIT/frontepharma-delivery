@@ -12,10 +12,36 @@
 
   const COORD_EPSILON = 0.00005; // ~5 metros
   const DEFAULT_PMTILES_MAX_NATIVE_ZOOM = 15;
+  const ESRI_WORLD_IMAGERY_ATTRIBUTION =
+    'Tiles &copy; <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> &mdash; Source: Esri, Maxar, Earthstar Geographics, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community';
   const pmtilesMaxZoomCache = new Map();
 
   function getPmtilesAbsoluteUrl(config) {
     return new URL(config?.PMTILES_URL || "./maps/dajabon.pmtiles", window.location.href).href;
+  }
+
+  function getArcgisApiKey() {
+    const raw = String(window.ENV?.ARCGIS_API_KEY || "").trim();
+    if (!raw || raw.includes("PEGA_AQUI")) return "";
+    return raw;
+  }
+
+  function hasArcgisApiKey() {
+    return Boolean(getArcgisApiKey());
+  }
+
+  function createSatelliteLayer(options = {}) {
+    const apiKey = getArcgisApiKey();
+    if (!apiKey) return null;
+    const url = `https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token=${encodeURIComponent(apiKey)}`;
+    const layerOpts = {
+      maxNativeZoom: 19,
+      maxZoom: options.maxZoom ?? 20,
+      crossOrigin: true,
+      attribution: ESRI_WORLD_IMAGERY_ATTRIBUTION
+    };
+    if (options.minZoom !== undefined) layerOpts.minZoom = options.minZoom;
+    return L.tileLayer(url, layerOpts);
   }
 
   async function readPmtilesNativeMaxZoom(config) {
@@ -59,6 +85,12 @@
     const numLat = Number(lat);
     const numLng = Number(lng);
     return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(numLat)},${encodeURIComponent(numLng)}`;
+  }
+
+  function buildAppleMapsUrl(lat, lng) {
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    return `https://maps.apple.com/?daddr=${encodeURIComponent(numLat)},${encodeURIComponent(numLng)}&dirflg=d`;
   }
 
   /**
@@ -196,9 +228,21 @@
     if (options.bounceAtZoomLimits !== undefined) {
       mapOptions.bounceAtZoomLimits = options.bounceAtZoomLimits;
     }
+    if (options.rotate && typeof L.Map.prototype.setBearing === "function") {
+      mapOptions.rotate = true;
+      mapOptions.bearing = 0;
+      mapOptions.touchRotate = options.touchRotate !== undefined ? Boolean(options.touchRotate) : true;
+      mapOptions.rotateControl = false;
+      mapOptions.touchPitch = false;
+      mapOptions.pitchDrag = false;
+      mapOptions.pitchControl = false;
+    }
 
     const map = L.map(containerOrId, mapOptions).setView(center, zoom);
+    const containerEl = map.getContainer();
     let basemapLayer = null;
+    let satelliteLayer = null;
+    let layerMode = "map"; // "map" | "satellite"
     let destroyed = false;
     let activeMaxDataZoom =
       options.maxDataZoom ??
@@ -211,6 +255,7 @@
         map.removeLayer(basemapLayer);
         basemapLayer = null;
       }
+      if (layerMode !== "map") return null;
       basemapLayer = createBasemapLayer(config, {
         maxZoom,
         minZoom,
@@ -222,6 +267,48 @@
       return basemapLayer;
     };
 
+    const setLayerMode = (mode) => {
+      if (destroyed) return "map";
+      const target = mode === "satellite" ? "satellite" : "map";
+
+      if (target === "satellite") {
+        if (!navigator.onLine || !hasArcgisApiKey()) {
+          return setLayerMode("map");
+        }
+        if (layerMode === "satellite" && satelliteLayer && map.hasLayer(satelliteLayer)) {
+          return "satellite";
+        }
+        if (basemapLayer) {
+          map.removeLayer(basemapLayer);
+          basemapLayer = null;
+        }
+        if (!satelliteLayer) {
+          satelliteLayer = createSatelliteLayer({ maxZoom, minZoom });
+        }
+        if (!satelliteLayer) {
+          return setLayerMode("map");
+        }
+        layerMode = "satellite";
+        satelliteLayer.addTo(map);
+        containerEl?.classList.add("is-satellite");
+        containerEl?.parentElement?.classList.add("has-satellite");
+        return "satellite";
+      }
+
+      // Modo "map" (PMTiles normal, funciona online y offline)
+      if (satelliteLayer) {
+        map.removeLayer(satelliteLayer);
+        satelliteLayer = null;
+      }
+      layerMode = "map";
+      containerEl?.classList.remove("is-satellite");
+      containerEl?.parentElement?.classList.remove("has-satellite");
+      if (!basemapLayer || !map.hasLayer(basemapLayer)) {
+        remountBasemap();
+      }
+      return "map";
+    };
+
     remountBasemap();
 
     // Leer el maxZoom real del header del archivo PMTiles y aplicarlo si difiere del valor inicial
@@ -229,7 +316,9 @@
       readPmtilesNativeMaxZoom(config).then((headerMaxZoom) => {
         if (!destroyed && headerMaxZoom !== activeMaxDataZoom) {
           activeMaxDataZoom = headerMaxZoom;
-          remountBasemap();
+          if (layerMode === "map") {
+            remountBasemap();
+          }
         }
       });
     }
@@ -245,6 +334,12 @@
         map.removeLayer(basemapLayer);
         basemapLayer = null;
       }
+      if (satelliteLayer) {
+        map.removeLayer(satelliteLayer);
+        satelliteLayer = null;
+      }
+      containerEl?.classList.remove("is-satellite");
+      containerEl?.parentElement?.classList.remove("has-satellite");
       map.remove();
     };
 
@@ -252,6 +347,14 @@
       map,
       getBasemapLayer: () => basemapLayer,
       getNativeMaxZoom: () => activeMaxDataZoom,
+      getLayerMode: () => layerMode,
+      setLayerMode,
+      getBearing: () => (typeof map.getBearing === "function" ? map.getBearing() : 0),
+      resetNorth: () => {
+        if (typeof map.setBearing === "function") {
+          map.setBearing(0);
+        }
+      },
       remountBasemap,
       destroy
     };
@@ -402,11 +505,15 @@
 
   window.MapKit = Object.freeze({
     COORD_EPSILON,
+    ESRI_WORLD_IMAGERY_ATTRIBUTION,
     getPmtilesAbsoluteUrl,
     readPmtilesNativeMaxZoom,
+    hasArcgisApiKey,
+    createSatelliteLayer,
     isValidCoords,
     coordsMatch,
     buildGoogleMapsUrl,
+    buildAppleMapsUrl,
     parseLocationInput,
     createPinIcon,
     buildSafePopup,

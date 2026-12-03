@@ -17,6 +17,7 @@
   const STORAGE_KEYS = {
     LAST_EMAIL: "ultimo_correo",
     ACTIVE_SHIFT: "turno_activo",
+    MAP_LAYER: "frontepharma_capa_mapa",
     LAST_TURNO: "frontepharma_ultimo_turno",
     LAST_MENSAJERO: "frontepharma_ultimo_mensajero"
   };
@@ -514,6 +515,123 @@
 
   let centerMapBtnWired = false;
 
+  function readPreferredMapLayer() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.MAP_LAYER);
+      return saved === "satellite" ? "satellite" : "map";
+    } catch {
+      return "map";
+    }
+  }
+
+  function savePreferredMapLayer(mode) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.MAP_LAYER, mode === "satellite" ? "satellite" : "map");
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }
+
+  function isMapRotated(mapCtrl) {
+    if (!mapCtrl) return false;
+    const bearing = Number(mapCtrl.getBearing?.() || 0);
+    if (!Number.isFinite(bearing)) return false;
+    const norm = ((bearing % 360) + 360) % 360;
+    const delta = Math.min(norm, 360 - norm);
+    return delta >= 1;
+  }
+
+  function updateCompassButton(btnEl, mapCtrl) {
+    if (!btnEl) return;
+    if (!mapCtrl || !isMapRotated(mapCtrl)) {
+      btnEl.classList.add("hidden");
+      return;
+    }
+    const bearing = Number(mapCtrl.getBearing?.() || 0);
+    btnEl.classList.remove("hidden");
+    const needle = btnEl.querySelector(".compass-needle");
+    if (needle) {
+      needle.style.transform = `rotate(${bearing}deg)`;
+    }
+  }
+
+  function updateLayerToggleButton(btnEl, labelEl, mapCtrl) {
+    if (!btnEl || !labelEl) return;
+    if (!navigator.onLine) {
+      btnEl.disabled = true;
+      btnEl.classList.remove("is-satellite-active");
+      labelEl.textContent = "Satélite requiere internet";
+      btnEl.title = "Satélite requiere internet";
+      return;
+    }
+    if (!window.MapKit.hasArcgisApiKey()) {
+      btnEl.disabled = true;
+      btnEl.classList.remove("is-satellite-active");
+      labelEl.textContent = "Satélite (sin clave API)";
+      btnEl.title = "Configura ARCGIS_API_KEY en el entorno para usar la vista satelital";
+      return;
+    }
+
+    btnEl.disabled = false;
+    const isSat = mapCtrl?.getLayerMode?.() === "satellite";
+    btnEl.classList.toggle("is-satellite-active", isSat);
+    labelEl.textContent = isSat ? "Mapa" : "Satélite";
+    btnEl.title = isSat ? "Cambiar a mapa normal" : "Cambiar a vista satelital";
+  }
+
+  function updateAllCourierMapControlStates() {
+    if (state.role !== "mensajero") return;
+    updateLayerToggleButton($("btn-courier-layer-toggle"), $("courier-layer-label"), state.mainMapCtrl);
+    updateCompassButton($("btn-courier-compass"), state.mainMapCtrl);
+    if (state.addLocModal.open && state.addLocModal.mapCtrl) {
+      updateLayerToggleButton(
+        $("btn-add-loc-layer-toggle"),
+        $("add-loc-layer-label"),
+        state.addLocModal.mapCtrl
+      );
+      updateCompassButton($("btn-add-loc-compass"), state.addLocModal.mapCtrl);
+    }
+  }
+
+  function toggleCourierLayerMode(sourceCtrl) {
+    if (state.role !== "mensajero" || !sourceCtrl) return;
+    if (!navigator.onLine) {
+      updateAllCourierMapControlStates();
+      showToast("Satélite requiere internet.", "info", 2400);
+      return;
+    }
+    if (!window.MapKit.hasArcgisApiKey()) {
+      updateAllCourierMapControlStates();
+      showToast("Falta configurar ARCGIS_API_KEY para la vista satelital.", "error", 3600);
+      return;
+    }
+
+    const nextMode = sourceCtrl.getLayerMode() === "satellite" ? "map" : "satellite";
+    savePreferredMapLayer(nextMode);
+    if (state.mainMapCtrl && state.mainMapRole === "mensajero") {
+      state.mainMapCtrl.setLayerMode(nextMode);
+    }
+    if (state.addLocModal.open && state.addLocModal.mapCtrl) {
+      state.addLocModal.mapCtrl.setLayerMode(nextMode);
+    }
+    updateAllCourierMapControlStates();
+  }
+
+  function handleCourierMapsOfflineFallback() {
+    if (state.role !== "mensajero") return;
+    let fellBack = false;
+    if (state.mainMapCtrl?.getLayerMode?.() === "satellite") {
+      state.mainMapCtrl.setLayerMode("map");
+      fellBack = true;
+    }
+    if (state.addLocModal.open && state.addLocModal.mapCtrl?.getLayerMode?.() === "satellite") {
+      state.addLocModal.mapCtrl.setLayerMode("map");
+      fellBack = true;
+    }
+    updateAllCourierMapControlStates();
+    return fellBack;
+  }
+
   function updateCourierZoomButtonsState() {
     if (state.role !== "mensajero" || !state.map) return;
     const zoom = state.map.getZoom();
@@ -531,7 +649,17 @@
 
     if (state.mainMapCtrl && state.mainMapRole === targetMapRole) {
       state.map.invalidateSize();
-      if (isCourier) updateCourierZoomButtonsState();
+      if (isCourier) {
+        state.mainMapCtrl.resetNorth();
+        const preferred = readPreferredMapLayer();
+        state.mainMapCtrl.setLayerMode(
+          preferred === "satellite" && navigator.onLine && window.MapKit.hasArcgisApiKey()
+            ? "satellite"
+            : "map"
+        );
+        updateCourierZoomButtonsState();
+        updateAllCourierMapControlStates();
+      }
       return;
     }
 
@@ -556,7 +684,9 @@
           zoomControl: false,
           touchZoom: true,
           doubleClickZoom: true,
-          bounceAtZoomLimits: false
+          bounceAtZoomLimits: false,
+          rotate: true,
+          touchRotate: true
         }
       : {};
 
@@ -570,7 +700,15 @@
 
     if (isCourier) {
       state.map.on("zoomend", updateCourierZoomButtonsState);
+      state.map.on("rotate", () =>
+        updateCompassButton($("btn-courier-compass"), state.mainMapCtrl)
+      );
+      const preferred = readPreferredMapLayer();
+      if (preferred === "satellite" && navigator.onLine && window.MapKit.hasArcgisApiKey()) {
+        state.mainMapCtrl.setLayerMode("satellite");
+      }
       updateCourierZoomButtonsState();
+      updateAllCourierMapControlStates();
     }
 
     state.map.on("click", (ev) => {
@@ -3269,6 +3407,13 @@
             onClick: () => {
               state.modalMapCtrl?.map.setView([Number(addr.lat), Number(addr.lng)], 16);
             }
+          }),
+          el("a", {
+            className: "btn btn-ghost btn-sm",
+            href: window.MapKit.buildAppleMapsUrl(addr.lat, addr.lng),
+            target: "_blank",
+            rel: "noopener noreferrer",
+            textContent: "Apple Maps"
           })
         );
       }
@@ -4449,13 +4594,27 @@
     $("btn-add-loc-zoom-out")?.addEventListener("click", () => {
       state.addLocModal.mapCtrl?.map.zoomOut();
     });
+    $("btn-add-loc-layer-toggle")?.addEventListener("click", () => {
+      toggleCourierLayerMode(state.addLocModal.mapCtrl);
+    });
+    $("btn-add-loc-compass")?.addEventListener("click", () => {
+      state.addLocModal.mapCtrl?.resetNorth();
+      updateCompassButton($("btn-add-loc-compass"), state.addLocModal.mapCtrl);
+    });
 
-    // Controles táctiles de zoom y "Centrar en mí" en el mapa del mensajero
+    // Controles táctiles de zoom, capas, brújula y "Centrar en mí" en el mapa del mensajero
     $("btn-courier-zoom-in")?.addEventListener("click", () => {
       state.map?.zoomIn();
     });
     $("btn-courier-zoom-out")?.addEventListener("click", () => {
       state.map?.zoomOut();
+    });
+    $("btn-courier-layer-toggle")?.addEventListener("click", () => {
+      toggleCourierLayerMode(state.mainMapCtrl);
+    });
+    $("btn-courier-compass")?.addEventListener("click", () => {
+      state.mainMapCtrl?.resetNorth();
+      updateCompassButton($("btn-courier-compass"), state.mainMapCtrl);
     });
     $("btn-center-me")?.addEventListener("click", centerOnCourierPosition);
 
@@ -4769,7 +4928,7 @@
     if (paymentEl) box.append(paymentEl);
 
     const actions = el("div", {
-      className: `courier-popup-actions${cleanPhone ? "" : " no-phone"}`
+      className: `courier-popup-actions has-apple-maps${cleanPhone ? "" : " no-phone"}`
     });
 
     actions.append(
@@ -4779,13 +4938,20 @@
         target: "_blank",
         rel: "noopener noreferrer",
         textContent: "🧭 Navegar"
+      }),
+      el("a", {
+        className: "btn btn-apple-maps popup-btn popup-btn-apple",
+        href: window.MapKit.buildAppleMapsUrl(dest.lat, dest.lng),
+        target: "_blank",
+        rel: "noopener noreferrer",
+        textContent: "🗺️ Apple Maps"
       })
     );
 
     if (cleanPhone) {
       actions.append(
         el("a", {
-          className: "btn btn-accent popup-btn",
+          className: "btn btn-accent popup-btn popup-btn-full",
           href: `tel:${cleanPhone}`,
           textContent: "📞 Llamar"
         })
@@ -5112,11 +5278,21 @@
       zoomControl: false,
       touchZoom: true,
       doubleClickZoom: true,
-      bounceAtZoomLimits: false
+      bounceAtZoomLimits: false,
+      rotate: true,
+      touchRotate: true
     });
 
     m.mapCtrl.map.on("zoomend", updateAddLocZoomButtonsState);
+    m.mapCtrl.map.on("rotate", () =>
+      updateCompassButton($("btn-add-loc-compass"), m.mapCtrl)
+    );
+    const preferredLayer = readPreferredMapLayer();
+    if (preferredLayer === "satellite" && navigator.onLine && window.MapKit.hasArcgisApiKey()) {
+      m.mapCtrl.setLayerMode("satellite");
+    }
     updateAddLocZoomButtonsState();
+    updateAllCourierMapControlStates();
 
     m.mapCtrl.map.on("click", (ev) => {
       setCourierAddLocPosition(ev.latlng.lat, ev.latlng.lng, {
@@ -5356,7 +5532,7 @@
       }
 
       const actions = el("div", {
-        className: `delivery-actions${cleanPhone ? "" : " no-phone"}`
+        className: `delivery-actions${dest.hasLocation ? " has-apple-maps" : ""}${cleanPhone ? "" : " no-phone"}`
       });
 
       if (dest.hasLocation) {
@@ -5367,6 +5543,13 @@
             target: "_blank",
             rel: "noopener noreferrer",
             textContent: "🧭 Navegar"
+          }),
+          el("a", {
+            className: "btn btn-apple-maps btn-xl btn-apple-nav",
+            href: window.MapKit.buildAppleMapsUrl(dest.lat, dest.lng),
+            target: "_blank",
+            rel: "noopener noreferrer",
+            textContent: "🗺️ Apple Maps"
           })
         );
       } else {
@@ -5383,7 +5566,7 @@
       if (cleanPhone) {
         actions.append(
           el("a", {
-            className: "btn btn-accent btn-xl",
+            className: `btn btn-accent btn-xl${dest.hasLocation ? " btn-call-full" : ""}`,
             href: `tel:${cleanPhone}`,
             textContent: "📞 Llamar"
           })
@@ -5521,6 +5704,7 @@
     $("pharmacy-nav-tabs").classList.add("hidden");
     $("btn-logout").classList.add("hidden");
     $("courier-menu-wrap").classList.add("hidden");
+    $("courier-map-top-controls")?.classList.add("hidden");
     $("courier-map-controls")?.classList.add("hidden");
     $("btn-center-me")?.classList.add("hidden");
     $("role-badge").classList.add("hidden");
@@ -5596,6 +5780,7 @@
     if (userRole === "farmacia") {
       $("btn-logout").classList.remove("hidden");
       $("courier-menu-wrap").classList.add("hidden");
+      $("courier-map-top-controls")?.classList.add("hidden");
       $("courier-map-controls")?.classList.add("hidden");
       $("btn-center-me")?.classList.add("hidden");
       $("pharmacy-nav-tabs").classList.remove("hidden");
@@ -5631,6 +5816,7 @@
       $("logistics-panel").classList.add("hidden");
       $("courier-panel").classList.remove("hidden");
       $("mobile-view-tabs").classList.remove("hidden");
+      $("courier-map-top-controls")?.classList.remove("hidden");
       $("courier-map-controls")?.classList.remove("hidden");
       $("btn-center-me")?.classList.remove("hidden");
 
@@ -5916,6 +6102,7 @@
 
       if (state.role === "mensajero") {
         updateCourierSyncBar();
+        updateAllCourierMapControlStates();
         showToast("Conexión restablecida. Sincronizando...", "info", 2400);
         await flushOfflineQueue();
         await loadAllData({ notifyNewDeliveries: true });
@@ -5939,9 +6126,16 @@
     window.addEventListener("offline", () => {
       setRealtimeStatus(false);
       if (state.role === "mensajero") {
+        const fellBackFromSatellite = handleCourierMapsOfflineFallback();
         updateCourierSyncBar();
         updateTrackingMetaUI();
-        showToast("Sin conexión. Puedes seguir viendo tus entregas y marcarlas.", "info", 3500);
+        showToast(
+          fellBackFromSatellite
+            ? "Sin conexión: volviendo al mapa normal. Puedes seguir viendo tus entregas."
+            : "Sin conexión. Puedes seguir viendo tus entregas y marcarlas.",
+          "info",
+          3500
+        );
       }
     });
 

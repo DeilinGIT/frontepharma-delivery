@@ -1,4 +1,4 @@
-const APP_CACHE_VERSION = "v21";
+const APP_CACHE_VERSION = "v23";
 const APP_CACHE_NAME = `frontepharma-app-${APP_CACHE_VERSION}`;
 const MAP_CACHE_NAME = "frontepharma-map-v1";
 
@@ -13,6 +13,7 @@ const APP_SHELL = [
   "./manifest.json",
   "./vendor/leaflet.css",
   "./vendor/leaflet.js",
+  "./vendor/leaflet-rotate.js",
   "./vendor/images/marker-icon.png",
   "./vendor/images/marker-icon-2x.png",
   "./vendor/images/marker-shadow.png",
@@ -163,8 +164,14 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Nunca interceptar tráfico de Supabase ni orígenes externos
-  if (url.origin !== self.location.origin) return;
+  // Nunca interceptar ni guardar en caché tiles satelitales (Esri/ArcGIS) ni orígenes externos
+  if (
+    url.hostname.endsWith("arcgis.com") ||
+    url.hostname.endsWith("arcgisonline.com") ||
+    url.origin !== self.location.origin
+  ) {
+    return;
+  }
 
   // Soporte completo de Range requests para archivos .pmtiles en caché
   if (url.pathname.endsWith(".pmtiles")) {

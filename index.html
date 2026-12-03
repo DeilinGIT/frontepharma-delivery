@@ -478,6 +478,35 @@
 
     <section class="map-pane" aria-label="Mapa de ubicaciones">
       <div id="map"></div>
+      <div id="courier-map-top-controls" class="courier-map-top-controls hidden" aria-label="Capas y orientación del mapa">
+        <button
+          id="btn-courier-layer-toggle"
+          type="button"
+          class="map-layer-btn"
+          aria-label="Cambiar capa del mapa"
+          title="Cambiar entre Mapa y Satélite"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 12 12 17 22 12"></polyline>
+            <polyline points="2 17 12 22 22 17"></polyline>
+          </svg>
+          <span id="courier-layer-label">Satélite</span>
+        </button>
+        <button
+          id="btn-courier-compass"
+          type="button"
+          class="map-icon-btn map-compass-btn hidden"
+          aria-label="Volver al norte arriba"
+          title="Norte arriba"
+        >
+          <svg class="compass-needle" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <polygon points="12,3 15.2,12 12,10.5 8.8,12" fill="#dc2626"></polygon>
+            <polygon points="12,21 15.2,12 12,13.5 8.8,12" fill="#64748b"></polygon>
+            <circle cx="12" cy="12" r="1.6" fill="#0f172a"></circle>
+          </svg>
+        </button>
+      </div>
       <div id="courier-map-controls" class="courier-map-controls hidden" aria-label="Controles de zoom del mapa">
         <div class="courier-zoom-group" role="group" aria-label="Acercar o alejar mapa">
           <button id="btn-courier-zoom-in" type="button" class="courier-map-btn" aria-label="Acercar mapa" title="Acercar">+</button>
@@ -719,6 +748,35 @@
 
         <div class="add-loc-map-wrap">
           <div id="add-loc-map"></div>
+          <div class="courier-map-top-controls modal-top-controls" aria-label="Capas y orientación del mapa">
+            <button
+              id="btn-add-loc-layer-toggle"
+              type="button"
+              class="map-layer-btn"
+              aria-label="Cambiar capa del mapa"
+              title="Cambiar entre Mapa y Satélite"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 12 12 17 22 12"></polyline>
+                <polyline points="2 17 12 22 22 17"></polyline>
+              </svg>
+              <span id="add-loc-layer-label">Satélite</span>
+            </button>
+            <button
+              id="btn-add-loc-compass"
+              type="button"
+              class="map-icon-btn map-compass-btn hidden"
+              aria-label="Volver al norte arriba"
+              title="Norte arriba"
+            >
+              <svg class="compass-needle" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <polygon points="12,3 15.2,12 12,10.5 8.8,12" fill="#dc2626"></polygon>
+                <polygon points="12,21 15.2,12 12,13.5 8.8,12" fill="#64748b"></polygon>
+                <circle cx="12" cy="12" r="1.6" fill="#0f172a"></circle>
+              </svg>
+            </button>
+          </div>
           <div class="courier-map-controls modal-zoom-controls" aria-label="Acercar o alejar mapa">
             <div class="courier-zoom-group" role="group" aria-label="Acercar o alejar mapa">
               <button id="btn-add-loc-zoom-in" type="button" class="courier-map-btn" aria-label="Acercar mapa" title="Acercar">+</button>
@@ -748,6 +806,7 @@
 
   <!-- Dependencias locales (sin CDNs, 100% compatibles con modo offline) -->
   <script src="vendor/leaflet.js"></script>
+  <script src="vendor/leaflet-rotate.js"></script>
   <script src="vendor/pmtiles.js"></script>
   <script src="vendor/protomaps-leaflet.js"></script>
   <script src="vendor/supabase.min.js"></script>
