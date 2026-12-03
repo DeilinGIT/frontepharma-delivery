@@ -254,17 +254,17 @@
       if (total !== null && recibido !== null) {
         const diff = Math.round((recibido - total) * 100) / 100;
         if (diff > 0) {
-          summaryText = `💵 Cobrar ${formatDOP(total)} · Devuelta ${formatDOP(diff)} (paga con ${formatDOP(recibido)})`;
+          summaryText = `💵 Cobrar ${formatDOP(total)} · Devuelta de ${formatDOP(recibido)} (${formatDOP(diff)})`;
         } else if (diff === 0) {
           summaryText = `💵 Cobrar ${formatDOP(total)} · Sin Devuelta`;
         } else {
           isWarn = true;
-          summaryText = `💵 Cobrar ${formatDOP(total)} · Paga con ${formatDOP(recibido)} (faltan ${formatDOP(Math.abs(diff))})`;
+          summaryText = `💵 Cobrar ${formatDOP(total)} · Devuelta de ${formatDOP(recibido)} (faltan ${formatDOP(Math.abs(diff))})`;
         }
       } else if (total !== null) {
         summaryText = `💵 Efectivo: cobrar ${formatDOP(total)}`;
       } else if (recibido !== null) {
-        summaryText = `💵 Efectivo (paga con ${formatDOP(recibido)})`;
+        summaryText = `💵 Efectivo · Devuelta de ${formatDOP(recibido)}`;
       } else {
         summaryText = "💵 Efectivo";
       }
@@ -2173,12 +2173,12 @@
       const diff = Math.round((parsedRecibido.value - parsedTotal.value) * 100) / 100;
       previewEl.classList.remove("hidden", "is-exact", "is-warn");
       if (diff > 0) {
-        previewEl.textContent = `Devuelta: ${formatDOP(diff)}`;
+        previewEl.textContent = `Devuelta de ${formatDOP(parsedRecibido.value)} · Llevar ${formatDOP(diff)}`;
       } else if (diff === 0) {
-        previewEl.textContent = "Devuelta: RD$ 0 (Sin Devuelta)";
+        previewEl.textContent = "Sin Devuelta";
         previewEl.classList.add("is-exact");
       } else {
-        previewEl.textContent = `⚠️ El monto recibido es menor al total (faltan ${formatDOP(Math.abs(diff))}). Puedes guardar de todas formas.`;
+        previewEl.textContent = `⚠️ Devuelta de ${formatDOP(parsedRecibido.value)} es menor al total (faltan ${formatDOP(Math.abs(diff))}). Puedes guardar de todas formas.`;
         previewEl.classList.add("is-warn");
       }
     } else {

@@ -2644,15 +2644,16 @@ select:focus {
 
 .pay-quick-row {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: 1.45fr 1fr 1fr 1fr;
   gap: 6px;
 }
 
 .pay-quick-btn {
   min-height: 36px;
   padding: 6px 4px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .pay-change-preview {
