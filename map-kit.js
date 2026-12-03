@@ -35,7 +35,9 @@
     if (!apiKey) return null;
     const url = `https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token=${encodeURIComponent(apiKey)}`;
     const layerOpts = {
-      maxNativeZoom: 19,
+      // En Dajabón y alrededores las imágenes satelitales reales de Esri llegan hasta z=18
+      // (z=19 devuelve tile "Map data not yet available"); overzoom hasta z=20 evita que desaparezca.
+      maxNativeZoom: 18,
       maxZoom: options.maxZoom ?? 20,
       crossOrigin: true,
       attribution: ESRI_WORLD_IMAGERY_ATTRIBUTION

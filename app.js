@@ -256,7 +256,7 @@
         if (diff > 0) {
           summaryText = `💵 Cobrar ${formatDOP(total)} · Devuelta ${formatDOP(diff)} (paga con ${formatDOP(recibido)})`;
         } else if (diff === 0) {
-          summaryText = `💵 Cobrar ${formatDOP(total)} · Paga justo`;
+          summaryText = `💵 Cobrar ${formatDOP(total)} · Sin Devuelta`;
         } else {
           isWarn = true;
           summaryText = `💵 Cobrar ${formatDOP(total)} · Paga con ${formatDOP(recibido)} (faltan ${formatDOP(Math.abs(diff))})`;
@@ -2175,7 +2175,7 @@
       if (diff > 0) {
         previewEl.textContent = `Devuelta: ${formatDOP(diff)}`;
       } else if (diff === 0) {
-        previewEl.textContent = "Devuelta: RD$ 0 (Paga justo)";
+        previewEl.textContent = "Devuelta: RD$ 0 (Sin Devuelta)";
         previewEl.classList.add("is-exact");
       } else {
         previewEl.textContent = `⚠️ El monto recibido es menor al total (faltan ${formatDOP(Math.abs(diff))}). Puedes guardar de todas formas.`;
