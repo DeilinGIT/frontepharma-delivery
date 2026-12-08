@@ -352,8 +352,15 @@
       getLayerMode: () => layerMode,
       setLayerMode,
       getBearing: () => (typeof map.getBearing === "function" ? map.getBearing() : 0),
-      resetNorth: () => {
+      setBearing: (deg, opts) => {
         if (typeof map.setBearing === "function") {
+          map.setBearing(deg, opts);
+        }
+      },
+      resetNorth: (opts) => {
+        if (opts && opts.animate && typeof map.resetNorth === "function") {
+          map.resetNorth(opts);
+        } else if (typeof map.setBearing === "function") {
           map.setBearing(0);
         }
       },

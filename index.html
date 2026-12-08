@@ -527,22 +527,36 @@
           <button id="btn-courier-zoom-out" type="button" class="courier-map-btn" aria-label="Alejar mapa" title="Alejar">−</button>
         </div>
       </div>
-      <div class="map-center-controls" aria-label="Centrar mapa">
+      <div class="map-center-controls" aria-label="Seguimiento y centrado del mapa">
         <button
-          id="btn-center-me"
+          id="btn-courier-recenter"
           type="button"
-          class="map-icon-btn map-icon-btn-primary hidden"
-          aria-label="Centrar en mi ubicación"
-          title="Centrar en mi ubicación"
+          class="map-recenter-btn hidden"
+          aria-label="Recentrar en mi ubicación"
+          title="Recentrar en mi ubicación"
         >
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3.5"></circle>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
             <circle cx="12" cy="12" r="7.5"></circle>
             <line x1="12" y1="2" x2="12" y2="4.5"></line>
             <line x1="12" y1="19.5" x2="12" y2="22"></line>
             <line x1="2" y1="12" x2="4.5" y2="12"></line>
             <line x1="19.5" y1="12" x2="22" y2="12"></line>
           </svg>
+          <span>Recentrar</span>
+        </button>
+        <button
+          id="btn-courier-follow-mode"
+          type="button"
+          class="map-mode-btn hidden"
+          data-mode="libre"
+          aria-label="Modo de seguimiento del mapa: Libre"
+          title="Cambiar modo: Libre / Seguir / Rumbo"
+        >
+          <svg class="map-mode-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 3 19 20 12 16.5 5 20 12 3"></polygon>
+          </svg>
+          <span id="courier-follow-mode-label">Libre</span>
         </button>
         <button
           id="btn-center-map"

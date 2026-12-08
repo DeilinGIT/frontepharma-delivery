@@ -189,7 +189,12 @@ Los cambios se reflejan automáticamente tanto en la vista de Farmacia como en e
 
 ---
 
-### Rotación del mapa y vista satelital (solo Mensajero y modal "Agregar ubicación")
+### Orientación, modo Rumbo, rotación y vista satelital (Mensajero)
+- **Flecha de dirección GPS y modos de seguimiento (solo mapa principal del mensajero):**
+  - El punto azul del GPS se muestra como una **flecha SVG** orientada con el círculo de precisión. Usa `coords.heading` en movimiento (≥ 1 m/s) y recurre a la última dirección válida o a la brújula del dispositivo (`deviceorientationabsolute` / `deviceorientation`, solicitando `DeviceOrientationEvent.requestPermission()` al tocar el botón en iPhone) con suavizado angular que maneja el cruce de `359°` a `0°`.
+  - Un botón táctil (≥ 48 px) en la esquina inferior izquierda cicla entre **Libre** (por defecto), **Seguir** (centra en tu posición con norte arriba) y **Rumbo** (centra y rota el mapa con tu dirección arriba y la flecha apuntando arriba; pulsar la brújula vuelve a norte arriba).
+  - Arrastrar o girar el mapa con los dedos vuelve automáticamente a **Libre** y muestra el botón **Recentrar**.
+  - **Batería y privacidad:** en **Seguir** y **Rumbo** se usa un `watchPosition` local aunque el turno no esté activo (nunca envía ubicación al servidor si el turno no está activo), se detiene al salir del modo o al ocultarse la app, y limita los ajustes de cámara a ~2 veces por segundo.
 - **Rotación con dos dedos:** el mapa del mensajero y el modal **Agregar ubicación** permiten girar el mapa con dos dedos (`vendor/leaflet-rotate.js`, servido localmente sin CDN). Al rotar aparece un botón brújula pequeño en la esquina superior derecha para volver a **Norte arriba** con un toque. Al abrir la app el mapa siempre inicia con el norte arriba (no se guarda la rotación).
 - **Vista satelital (Esri World Imagery):** botón discreto de capas en la esquina superior derecha para alternar entre **Mapa** (por defecto) y **Satélite**, recordando la última capa elegida en `localStorage`.
   - Requiere conexión a internet y una clave `ARCGIS_API_KEY` en las variables de entorno. Sin internet el botón queda desactivado con **"Satélite requiere internet"** y, si se pierde la señal estando en satélite, vuelve automáticamente al mapa normal sin errores.

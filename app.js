@@ -32,6 +32,14 @@
   const COURIER_MAP_MIN_ZOOM = 12; // Rango razonable para la zona de Dajabón
   const COURIER_MAP_MAX_ZOOM = 20; // Overzoom vectorial nítido sobre PMTiles nativo (z15)
   const COURIER_STREET_ZOOM = 18; // Nivel de calle al tocar entrega, abrir Agregar ubicación o Centrar en mí
+  const NAV_MIN_SPEED_FOR_GPS_HEADING_MS = 1.0; // Velocidad mínima (~1 m/s) para fiar coords.heading
+  const NAV_CAMERA_MIN_INTERVAL_MS = 500; // Máx. ~2 actualizaciones/s de centrado y rotación
+  const NAV_CAMERA_MIN_MOVE_M = 3; // Evita micro-movimientos innecesarios estando quieto
+  const NAV_CAMERA_MIN_ROTATE_DEG = 2.5; // Evita rotar por micro-ruido del sensor
+  const NAV_COMPASS_SMOOTH_ALPHA = 0.22; // Suavizado de brújula
+  const NAV_GPS_HEADING_SMOOTH_ALPHA = 0.42; // Suavizado de coords.heading en movimiento
+  const NAV_HEADING_DEADBAND_DEG = 1.5; // Banda muerta para eliminar temblor en la flecha
+  const NAV_GPS_HEADING_FRESH_MS = 4_000; // Ventana en que se prioriza rumbo GPS en movimiento
   const DAJABON_BOUNDS = {
     minLat: 19.20,
     maxLat: 19.85,
@@ -135,6 +143,26 @@
       isSending: false,
       idleSince: null,
       idleDismissed: false
+    },
+    nav: {
+      mode: "libre", // "libre" | "seguir" | "rumbo"
+      lastActiveMode: null, // último modo activo para el botón "Recentrar"
+      showRecenter: false,
+      localWatchId: null,
+      compassListening: false,
+      compassPermission: "unknown", // "unknown" | "granted" | "denied" | "unsupported"
+      hasAbsoluteOrientation: false,
+      compassHeading: null,
+      lastGpsHeading: null,
+      lastGpsHeadingAt: 0,
+      smoothedHeading: null, // 0..360 geográfico (0 = Norte)
+      arrowDisplayAngle: null, // ángulo continuo para evitar saltos 359° <-> 0° en CSS
+      lastCameraUpdateAt: 0,
+      cameraThrottleTimer: null,
+      isProgrammaticBearingCall: false,
+      programmaticRotateUntil: 0,
+      userMultiTouchActive: false,
+      touchCleanup: null
     }
   };
 
@@ -667,6 +695,10 @@
     }
 
     if (state.mainMapCtrl) {
+      if (typeof state.nav.touchCleanup === "function") {
+        state.nav.touchCleanup();
+        state.nav.touchCleanup = null;
+      }
       clearCourierMarkers();
       clearCourierSelfGpsOnMap();
       state.markersById.clear();
@@ -703,15 +735,50 @@
 
     if (isCourier) {
       state.map.on("zoomend", updateCourierZoomButtonsState);
-      state.map.on("rotate", () =>
-        updateCompassButton($("btn-courier-compass"), state.mainMapCtrl)
-      );
+      state.map.on("dragstart", () => {
+        if (state.role === "mensajero" && state.nav.mode !== "libre") {
+          detachFollowModeToFree();
+        }
+      });
+      state.map.on("rotate", () => {
+        updateCompassButton($("btn-courier-compass"), state.mainMapCtrl);
+        updateCourierSelfArrowRotation({ immediate: true });
+        const isUserRotate =
+          state.nav.userMultiTouchActive ||
+          (!state.nav.isProgrammaticBearingCall && Date.now() > state.nav.programmaticRotateUntil);
+        if (state.role === "mensajero" && state.nav.mode !== "libre" && isUserRotate) {
+          detachFollowModeToFree();
+        }
+      });
+
+      const containerEl = state.map.getContainer();
+      const onTouchStart = (ev) => {
+        if (ev.touches && ev.touches.length >= 2) {
+          state.nav.userMultiTouchActive = true;
+        }
+      };
+      const onTouchEnd = (ev) => {
+        if (!ev.touches || ev.touches.length < 2) {
+          state.nav.userMultiTouchActive = false;
+        }
+      };
+      containerEl.addEventListener("touchstart", onTouchStart, { passive: true });
+      containerEl.addEventListener("touchend", onTouchEnd, { passive: true });
+      containerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      state.nav.touchCleanup = () => {
+        containerEl.removeEventListener("touchstart", onTouchStart);
+        containerEl.removeEventListener("touchend", onTouchEnd);
+        containerEl.removeEventListener("touchcancel", onTouchEnd);
+        state.nav.userMultiTouchActive = false;
+      };
+
       const preferred = readPreferredMapLayer();
       if (preferred === "satellite" && navigator.onLine && window.MapKit.hasArcgisApiKey()) {
         state.mainMapCtrl.setLayerMode("satellite");
       }
       updateCourierZoomButtonsState();
       updateAllCourierMapControlStates();
+      updateCourierNavModeUI();
     }
 
     state.map.on("click", (ev) => {
@@ -727,6 +794,9 @@
 
     if (!centerMapBtnWired) {
       $("btn-center-map").addEventListener("click", () => {
+        if (state.role === "mensajero" && state.nav.mode !== "libre") {
+          detachFollowModeToFree();
+        }
         state.map?.setView(CONFIG.MAP_CENTER, CONFIG.MAP_ZOOM);
       });
       centerMapBtnWired = true;
@@ -742,6 +812,10 @@
 
   function focusCoordsOnMap(lat, lng, markerKey = null) {
     if (!state.map) return;
+
+    if (state.role === "mensajero" && state.nav.mode !== "libre") {
+      detachFollowModeToFree();
+    }
 
     const appView = $("app-view");
     if (appView.classList.contains("mobile-mode-list")) {
@@ -3638,24 +3712,94 @@
     }
   }
 
+  // ---- Orientación, flecha GPS SVG y modos Libre / Seguir / Rumbo (solo mapa principal del mensajero) ----
+
+  function normalizeAngle(deg) {
+    return ((deg % 360) + 360) % 360;
+  }
+
+  function shortestAngleDelta(fromDeg, toDeg) {
+    return ((toDeg - fromDeg + 540) % 360) - 180;
+  }
+
+  function smoothAngle(prevDeg, targetDeg, alpha = NAV_COMPASS_SMOOTH_ALPHA) {
+    const cleanTarget = normalizeAngle(targetDeg);
+    if (prevDeg === null || !Number.isFinite(prevDeg)) return cleanTarget;
+    const delta = shortestAngleDelta(prevDeg, cleanTarget);
+    if (Math.abs(delta) < NAV_HEADING_DEADBAND_DEG) return prevDeg;
+    return normalizeAngle(prevDeg + delta * alpha);
+  }
+
+  function getScreenOrientationAngle() {
+    const raw = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : 0;
+  }
+
+  function extractCompassHeading(ev) {
+    if (!ev) return null;
+    if (typeof ev.webkitCompassHeading === "number" && Number.isFinite(ev.webkitCompassHeading)) {
+      return normalizeAngle(ev.webkitCompassHeading + getScreenOrientationAngle());
+    }
+    if (typeof ev.alpha === "number" && Number.isFinite(ev.alpha)) {
+      return normalizeAngle(360 - ev.alpha + getScreenOrientationAngle());
+    }
+    return null;
+  }
+
+  function buildSelfGpsArrowIcon() {
+    return L.divIcon({
+      className: "self-gps-pin",
+      html:
+        '<div class="self-gps-arrow-wrap"><svg class="self-gps-arrow-svg" viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">' +
+        '<circle cx="18" cy="18" r="14" fill="rgba(37, 99, 235, 0.18)"></circle>' +
+        '<path d="M18 4 L29 29 L18 23.5 L7 29 Z" fill="#2563eb" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"></path>' +
+        "</svg></div>",
+      iconSize: [36, 36],
+      iconAnchor: [18, 18]
+    });
+  }
+
+  function updateCourierSelfArrowRotation(options = { immediate: false }) {
+    const markerEl = state.courierSelfMarker?.getElement?.();
+    if (!markerEl) return;
+    const wrap = markerEl.querySelector(".self-gps-arrow-wrap");
+    if (!wrap) return;
+
+    const geoHeading =
+      state.nav.smoothedHeading !== null && Number.isFinite(state.nav.smoothedHeading)
+        ? state.nav.smoothedHeading
+        : 0;
+    const mapBearing = Number(state.mainMapCtrl?.getBearing?.() || 0);
+    const targetScreenDeg = normalizeAngle(geoHeading + (Number.isFinite(mapBearing) ? mapBearing : 0));
+
+    if (state.nav.arrowDisplayAngle === null || !Number.isFinite(state.nav.arrowDisplayAngle)) {
+      state.nav.arrowDisplayAngle = targetScreenDeg;
+    } else {
+      const delta = shortestAngleDelta(normalizeAngle(state.nav.arrowDisplayAngle), targetScreenDeg);
+      state.nav.arrowDisplayAngle += delta;
+    }
+
+    wrap.classList.toggle("no-transition", Boolean(options.immediate));
+    wrap.style.transform = `rotate(${state.nav.arrowDisplayAngle.toFixed(1)}deg)`;
+  }
+
   function updateCourierSelfGpsOnMap(lat, lng, accuracy) {
     if (state.role !== "mensajero" || !state.map || !window.MapKit.isValidCoords(lat, lng)) return;
 
+    let justCreated = false;
     if (!state.courierSelfMarker) {
-      const selfIcon = L.divIcon({
-        className: "self-gps-pin",
-        html: '<div class="self-gps-dot"></div>',
-        iconSize: [18, 18],
-        iconAnchor: [9, 9]
-      });
       state.courierSelfMarker = L.marker([lat, lng], {
-        icon: selfIcon,
+        icon: buildSelfGpsArrowIcon(),
         zIndexOffset: 800,
         interactive: false
       }).addTo(state.map);
+      justCreated = true;
     } else {
       state.courierSelfMarker.setLatLng([lat, lng]);
     }
+
+    updateCourierSelfArrowRotation({ immediate: justCreated });
 
     if (Number.isFinite(accuracy) && accuracy > 0 && accuracy < 1500) {
       if (!state.courierSelfAccuracyCircle) {
@@ -3683,6 +3827,431 @@
       state.courierSelfAccuracyCircle.remove();
       state.courierSelfAccuracyCircle = null;
     }
+    state.nav.arrowDisplayAngle = null;
+  }
+
+  function setProgrammaticBearing(targetDeg, opts = { animate: true, duration: 0.35 }) {
+    if (!state.mainMapCtrl) return;
+    const durationMs = opts && opts.animate ? Math.round((opts.duration ?? 0.35) * 1000) : 0;
+    state.nav.isProgrammaticBearingCall = true;
+    state.nav.programmaticRotateUntil = Date.now() + durationMs + 140;
+    try {
+      state.mainMapCtrl.setBearing(normalizeAngle(targetDeg), opts);
+    } finally {
+      state.nav.isProgrammaticBearingCall = false;
+    }
+  }
+
+  function resetNorthProgrammatic(opts = { animate: true, duration: 0.35 }) {
+    if (!state.mainMapCtrl) return;
+    const durationMs = opts && opts.animate ? Math.round((opts.duration ?? 0.35) * 1000) : 0;
+    state.nav.isProgrammaticBearingCall = true;
+    state.nav.programmaticRotateUntil = Date.now() + durationMs + 140;
+    try {
+      state.mainMapCtrl.resetNorth(opts);
+    } finally {
+      state.nav.isProgrammaticBearingCall = false;
+    }
+    updateCompassButton($("btn-courier-compass"), state.mainMapCtrl);
+    updateCourierSelfArrowRotation({ immediate: true });
+  }
+
+  function applyNavCameraUpdate(options = { immediate: false }) {
+    if (
+      state.role !== "mensajero" ||
+      !state.map ||
+      state.nav.mode === "libre" ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+
+    const immediate = Boolean(options.immediate);
+    state.nav.lastCameraUpdateAt = Date.now();
+
+    const pos = state.tracking.lastKnownPos;
+    if (pos && hasCoords(pos.lat, pos.lng)) {
+      const center = state.map.getCenter();
+      const distM = haversineMeters(center.lat, center.lng, pos.lat, pos.lng);
+
+      if (immediate) {
+        const appView = $("app-view");
+        if (appView?.classList.contains("mobile-mode-list")) {
+          setMobileViewMode("split");
+        }
+        const currentZoom = state.map.getZoom();
+        const targetZoom = Math.min(COURIER_MAP_MAX_ZOOM, Math.max(currentZoom, 17));
+        if (Math.abs(targetZoom - currentZoom) >= 0.5) {
+          state.map.setView([pos.lat, pos.lng], targetZoom, { animate: true, duration: 0.35 });
+        } else if (distM >= 1) {
+          state.map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.35, easeLinearity: 0.5 });
+        }
+      } else if (distM >= NAV_CAMERA_MIN_MOVE_M) {
+        state.map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.38, easeLinearity: 0.5 });
+      }
+    }
+
+    if (state.nav.mode === "seguir") {
+      if (isMapRotated(state.mainMapCtrl)) {
+        resetNorthProgrammatic({ animate: true, duration: 0.35 });
+      }
+    } else if (state.nav.mode === "rumbo") {
+      const heading = state.nav.smoothedHeading;
+      if (heading !== null && Number.isFinite(heading)) {
+        const targetBearing = normalizeAngle(-heading);
+        const currentBearing = Number(state.mainMapCtrl?.getBearing?.() || 0);
+        const delta = Math.abs(shortestAngleDelta(currentBearing, targetBearing));
+        if (immediate || delta >= NAV_CAMERA_MIN_ROTATE_DEG) {
+          setProgrammaticBearing(targetBearing, { animate: true, duration: 0.35 });
+        }
+      }
+    }
+  }
+
+  function scheduleNavCameraUpdate(options = { immediate: false }) {
+    if (
+      state.role !== "mensajero" ||
+      !state.map ||
+      state.nav.mode === "libre" ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+
+    if (options.immediate) {
+      if (state.nav.cameraThrottleTimer) {
+        clearTimeout(state.nav.cameraThrottleTimer);
+        state.nav.cameraThrottleTimer = null;
+      }
+      applyNavCameraUpdate({ immediate: true });
+      return;
+    }
+
+    const elapsed = Date.now() - state.nav.lastCameraUpdateAt;
+    if (elapsed >= NAV_CAMERA_MIN_INTERVAL_MS) {
+      if (state.nav.cameraThrottleTimer) {
+        clearTimeout(state.nav.cameraThrottleTimer);
+        state.nav.cameraThrottleTimer = null;
+      }
+      applyNavCameraUpdate({ immediate: false });
+    } else if (!state.nav.cameraThrottleTimer) {
+      const waitMs = Math.max(20, NAV_CAMERA_MIN_INTERVAL_MS - elapsed);
+      state.nav.cameraThrottleTimer = window.setTimeout(() => {
+        state.nav.cameraThrottleTimer = null;
+        applyNavCameraUpdate({ immediate: false });
+      }, waitMs);
+    }
+  }
+
+  function ingestCompassHeading(rawHeading) {
+    if (rawHeading === null || !Number.isFinite(rawHeading)) return;
+    const norm = normalizeAngle(rawHeading);
+    state.nav.compassHeading = norm;
+
+    // Si hay un rumbo GPS reciente en movimiento (>= ~1 m/s), priorizar coords.heading
+    const hasFreshMovingGps =
+      state.nav.lastGpsHeading !== null &&
+      Date.now() - state.nav.lastGpsHeadingAt <= NAV_GPS_HEADING_FRESH_MS &&
+      Number(state.tracking.lastKnownPos?.speed) >= NAV_MIN_SPEED_FOR_GPS_HEADING_MS;
+
+    if (hasFreshMovingGps) return;
+
+    state.nav.smoothedHeading = smoothAngle(
+      state.nav.smoothedHeading,
+      norm,
+      NAV_COMPASS_SMOOTH_ALPHA
+    );
+    updateCourierSelfArrowRotation({ immediate: false });
+
+    if (state.nav.mode === "rumbo") {
+      scheduleNavCameraUpdate({ immediate: false });
+    }
+  }
+
+  function handleDeviceOrientationAbsolute(ev) {
+    state.nav.hasAbsoluteOrientation = true;
+    const heading = extractCompassHeading(ev);
+    if (heading !== null) ingestCompassHeading(heading);
+  }
+
+  function handleDeviceOrientation(ev) {
+    // Evitar mezclar eventos relativos si el dispositivo ya emite deviceorientationabsolute
+    if (state.nav.hasAbsoluteOrientation && typeof ev.webkitCompassHeading !== "number") return;
+    const heading = extractCompassHeading(ev);
+    if (heading !== null) ingestCompassHeading(heading);
+  }
+
+  function startCompassListeners() {
+    if (state.nav.compassListening) return;
+    if (typeof window.DeviceOrientationEvent === "undefined") {
+      state.nav.compassPermission = "unsupported";
+      return;
+    }
+    if (state.nav.compassPermission === "denied") return;
+    if (document.visibilityState === "hidden") return;
+
+    window.addEventListener("deviceorientationabsolute", handleDeviceOrientationAbsolute, true);
+    window.addEventListener("deviceorientation", handleDeviceOrientation, true);
+    state.nav.compassListening = true;
+  }
+
+  function stopCompassListeners() {
+    if (!state.nav.compassListening) return;
+    window.removeEventListener("deviceorientationabsolute", handleDeviceOrientationAbsolute, true);
+    window.removeEventListener("deviceorientation", handleDeviceOrientation, true);
+    state.nav.compassListening = false;
+  }
+
+  function requestCompassPermissionFromGesture() {
+    if (typeof window.DeviceOrientationEvent === "undefined") {
+      state.nav.compassPermission = "unsupported";
+      return;
+    }
+
+    if (typeof window.DeviceOrientationEvent.requestPermission === "function") {
+      if (state.nav.compassPermission === "granted") {
+        startCompassListeners();
+        return;
+      }
+      if (state.nav.compassPermission === "denied") return;
+
+      try {
+        Promise.resolve(window.DeviceOrientationEvent.requestPermission())
+          .then((result) => {
+            if (result === "granted") {
+              state.nav.compassPermission = "granted";
+              if (state.role === "mensajero" && (state.nav.mode !== "libre" || state.tracking.active)) {
+                startCompassListeners();
+              }
+            } else {
+              state.nav.compassPermission = "denied";
+            }
+          })
+          .catch(() => {
+            // Continuar sin brújula y sin errores si iOS rechaza o no permite el permiso
+            state.nav.compassPermission = "denied";
+          });
+      } catch {
+        state.nav.compassPermission = "denied";
+      }
+      return;
+    }
+
+    state.nav.compassPermission = "granted";
+    startCompassListeners();
+  }
+
+  function ingestCourierGeoCoords(coords) {
+    if (!coords) return false;
+    const { latitude: lat, longitude: lng, accuracy, heading, speed } = coords;
+    if (!window.MapKit.isValidCoords(lat, lng)) return false;
+
+    const validSpeed =
+      speed !== null && speed !== undefined && Number.isFinite(Number(speed)) && Number(speed) >= 0
+        ? Number(speed)
+        : null;
+    const validHeading =
+      heading !== null &&
+      heading !== undefined &&
+      Number.isFinite(Number(heading)) &&
+      Number(heading) >= 0 &&
+      Number(heading) <= 360
+        ? normalizeAngle(Number(heading))
+        : null;
+
+    state.tracking.lastKnownPos = {
+      lat,
+      lng,
+      accuracy,
+      heading: validHeading,
+      speed: validSpeed
+    };
+
+    if (validHeading !== null && validSpeed !== null && validSpeed >= NAV_MIN_SPEED_FOR_GPS_HEADING_MS) {
+      state.nav.lastGpsHeading = validHeading;
+      state.nav.lastGpsHeadingAt = Date.now();
+      state.nav.smoothedHeading = smoothAngle(
+        state.nav.smoothedHeading,
+        validHeading,
+        NAV_GPS_HEADING_SMOOTH_ALPHA
+      );
+    } else if (state.nav.compassHeading !== null) {
+      state.nav.smoothedHeading = smoothAngle(
+        state.nav.smoothedHeading,
+        state.nav.compassHeading,
+        NAV_COMPASS_SMOOTH_ALPHA
+      );
+    } else if (state.nav.lastGpsHeading !== null) {
+      if (state.nav.smoothedHeading === null) {
+        state.nav.smoothedHeading = state.nav.lastGpsHeading;
+      }
+    } else if (validHeading !== null) {
+      state.nav.lastGpsHeading = validHeading;
+      state.nav.smoothedHeading = smoothAngle(
+        state.nav.smoothedHeading,
+        validHeading,
+        NAV_GPS_HEADING_SMOOTH_ALPHA
+      );
+    }
+
+    updateCourierSelfGpsOnMap(lat, lng, accuracy);
+
+    if (state.nav.mode !== "libre") {
+      scheduleNavCameraUpdate({ immediate: false });
+    }
+    return true;
+  }
+
+  function handleLocalNavPosition(position) {
+    if (state.role !== "mensajero" || state.nav.mode === "libre" || state.tracking.active) return;
+    // Solo actualiza posición/flecha/cámara localmente; NUNCA envía ubicación al servidor sin turno activo
+    ingestCourierGeoCoords(position.coords);
+  }
+
+  function handleLocalNavError(err) {
+    if (state.role !== "mensajero" || state.nav.mode === "libre") return;
+    if (err && err.code === 1) {
+      showToast("Activa el permiso de ubicación para usar el modo de seguimiento.", "error", 3600);
+      setCourierNavMode("libre", { fromUserGesture: false });
+    }
+  }
+
+  function startLocalNavWatch() {
+    if (
+      state.role !== "mensajero" ||
+      state.tracking.active ||
+      state.nav.mode === "libre" ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    if (!("geolocation" in navigator)) {
+      showToast("Tu navegador no soporta ubicación GPS.", "error", 3200);
+      setCourierNavMode("libre", { fromUserGesture: false });
+      return;
+    }
+    if (state.nav.localWatchId !== null) return;
+
+    state.nav.localWatchId = navigator.geolocation.watchPosition(
+      handleLocalNavPosition,
+      handleLocalNavError,
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+    );
+  }
+
+  function stopLocalNavWatch() {
+    if (state.nav.localWatchId !== null) {
+      navigator.geolocation.clearWatch(state.nav.localWatchId);
+      state.nav.localWatchId = null;
+    }
+  }
+
+  function updateCourierNavModeUI() {
+    const modeBtn = $("btn-courier-follow-mode");
+    const modeLabel = $("courier-follow-mode-label");
+    const recenterBtn = $("btn-courier-recenter");
+    const isCourier = state.role === "mensajero";
+
+    if (modeBtn && modeLabel) {
+      modeBtn.classList.toggle("hidden", !isCourier);
+      const labelMap = {
+        libre: "Libre",
+        seguir: "Seguir",
+        rumbo: "Rumbo"
+      };
+      const label = labelMap[state.nav.mode] || "Libre";
+      modeBtn.dataset.mode = state.nav.mode;
+      modeLabel.textContent = label;
+      modeBtn.setAttribute("aria-label", `Modo de seguimiento del mapa: ${label}`);
+    }
+
+    if (recenterBtn) {
+      recenterBtn.classList.toggle("hidden", !isCourier || !state.nav.showRecenter);
+    }
+  }
+
+  function setCourierNavMode(nextMode, options = {}) {
+    const valid = nextMode === "seguir" || nextMode === "rumbo" ? nextMode : "libre";
+    const fromUserGesture = Boolean(options.fromUserGesture);
+    const keepRecenter = Boolean(options.keepRecenter);
+
+    if (fromUserGesture && valid !== "libre") {
+      requestCompassPermissionFromGesture();
+    }
+
+    state.nav.mode = valid;
+
+    if (valid !== "libre") {
+      state.nav.lastActiveMode = valid;
+      state.nav.showRecenter = false;
+      if (!state.tracking.active) {
+        startLocalNavWatch();
+      }
+      if (state.nav.compassPermission === "granted") {
+        startCompassListeners();
+      }
+      if (valid === "seguir") {
+        resetNorthProgrammatic({ animate: true, duration: 0.35 });
+      }
+      scheduleNavCameraUpdate({ immediate: true });
+    } else {
+      if (state.nav.cameraThrottleTimer) {
+        clearTimeout(state.nav.cameraThrottleTimer);
+        state.nav.cameraThrottleTimer = null;
+      }
+      stopLocalNavWatch();
+      stopCompassListeners();
+      if (!keepRecenter) {
+        state.nav.showRecenter = false;
+      }
+    }
+
+    updateCourierNavModeUI();
+  }
+
+  function cycleCourierNavMode() {
+    if (state.role !== "mensajero") return;
+    const order = ["libre", "seguir", "rumbo"];
+    const idx = order.indexOf(state.nav.mode);
+    const next = order[(idx + 1) % order.length];
+    setCourierNavMode(next, { fromUserGesture: true });
+  }
+
+  function detachFollowModeToFree() {
+    if (state.role !== "mensajero" || state.nav.mode === "libre") return;
+    if (typeof state.map?._stopPitchBearingAnimation === "function") {
+      state.map._stopPitchBearingAnimation();
+    }
+    state.nav.lastActiveMode = state.nav.mode;
+    state.nav.showRecenter = true;
+    setCourierNavMode("libre", { fromUserGesture: false, keepRecenter: true });
+  }
+
+  function recenterCourierMap() {
+    if (state.role !== "mensajero") return;
+    const target = state.nav.lastActiveMode || "seguir";
+    setCourierNavMode(target, { fromUserGesture: true });
+  }
+
+  function resetCourierNavState() {
+    if (state.nav.cameraThrottleTimer) {
+      clearTimeout(state.nav.cameraThrottleTimer);
+      state.nav.cameraThrottleTimer = null;
+    }
+    stopLocalNavWatch();
+    stopCompassListeners();
+    state.nav.mode = "libre";
+    state.nav.lastActiveMode = null;
+    state.nav.showRecenter = false;
+    state.nav.compassHeading = null;
+    state.nav.lastGpsHeading = null;
+    state.nav.lastGpsHeadingAt = 0;
+    state.nav.smoothedHeading = null;
+    state.nav.arrowDisplayAngle = null;
+    state.nav.lastCameraUpdateAt = 0;
+    state.nav.programmaticRotateUntil = 0;
+    state.nav.userMultiTouchActive = false;
+    updateCourierNavModeUI();
   }
 
   function updateTrackingMetaUI() {
@@ -4084,7 +4653,15 @@
   }
 
   async function sendLocationUpsert(lat, lng, accuracy) {
-    if (!state.sb || !state.userId || !state.courierName || state.tracking.isSending) return;
+    if (
+      !state.tracking.active ||
+      !state.sb ||
+      !state.userId ||
+      !state.courierName ||
+      state.tracking.isSending
+    ) {
+      return;
+    }
     if (!navigator.onLine) {
       updateTrackingMetaUI();
       return;
@@ -4131,11 +4708,9 @@
     if (!state.tracking.active) return;
 
     const { latitude: lat, longitude: lng, accuracy } = position.coords;
-    if (!window.MapKit.isValidCoords(lat, lng)) return;
+    if (!ingestCourierGeoCoords(position.coords)) return;
 
-    state.tracking.lastKnownPos = { lat, lng, accuracy };
     state.tracking.lastGeoFixAt = Date.now();
-    updateCourierSelfGpsOnMap(lat, lng, accuracy);
     setTrackingError("");
 
     if (!navigator.onLine) {
@@ -4256,11 +4831,13 @@
       window.OfflineDB.deleteMeta("pending_end_shift").catch(() => {});
     }
 
+    // Detener el watch local si existía para evitar duplicarlo con el watch del turno
+    stopLocalNavWatch();
+
     setTrackingError("");
     state.tracking.active = true;
     state.tracking.lastSentAt = 0;
     state.tracking.lastSentCoords = null;
-    state.tracking.lastKnownPos = null;
     state.tracking.lastGeoFixAt = 0;
     state.tracking.idleSince = getMyDeliveries().length === 0 ? Date.now() : null;
     state.tracking.idleDismissed = false;
@@ -4354,7 +4931,12 @@
     }
 
     await releaseWakeLock();
-    clearCourierSelfGpsOnMap();
+    if (state.nav.mode === "libre") {
+      clearCourierSelfGpsOnMap();
+      stopCompassListeners();
+    } else if (state.role === "mensajero" && document.visibilityState === "visible") {
+      startLocalNavWatch();
+    }
     closeCourierMenu();
     closeCourierCashModal();
     cancelPendingCashResetUndo();
@@ -4922,7 +5504,7 @@
       updateCompassButton($("btn-add-loc-compass"), state.addLocModal.mapCtrl);
     });
 
-    // Controles táctiles de zoom, capas, brújula y "Centrar en mí" en el mapa del mensajero
+    // Controles táctiles de zoom, capas, brújula y modos Libre / Seguir / Rumbo en el mapa del mensajero
     $("btn-courier-zoom-in")?.addEventListener("click", () => {
       state.map?.zoomIn();
     });
@@ -4933,10 +5515,15 @@
       toggleCourierLayerMode(state.mainMapCtrl);
     });
     $("btn-courier-compass")?.addEventListener("click", () => {
-      state.mainMapCtrl?.resetNorth();
-      updateCompassButton($("btn-courier-compass"), state.mainMapCtrl);
+      if (state.nav.mode === "rumbo") {
+        // En Rumbo, pulsar la brújula vuelve a Norte arriba y mantiene el seguimiento en "Seguir"
+        setCourierNavMode("seguir", { fromUserGesture: false });
+      } else {
+        resetNorthProgrammatic({ animate: true, duration: 0.3 });
+      }
     });
-    $("btn-center-me")?.addEventListener("click", centerOnCourierPosition);
+    $("btn-courier-follow-mode")?.addEventListener("click", cycleCourierNavMode);
+    $("btn-courier-recenter")?.addEventListener("click", recenterCourierMap);
 
     // Aviso opcional tras 30 min sin entregas
     $("btn-idle-end-shift").addEventListener("click", () => {
@@ -4951,16 +5538,37 @@
     $("btn-courier-fit").addEventListener("click", () => fitCourierBounds());
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && state.role === "mensajero" && state.tracking.active) {
-        if (!state.tracking.wakeLock) {
-          requestWakeLock();
+      if (state.role !== "mensajero") return;
+
+      if (document.visibilityState === "hidden") {
+        if (state.nav.cameraThrottleTimer) {
+          clearTimeout(state.nav.cameraThrottleTimer);
+          state.nav.cameraThrottleTimer = null;
         }
-        // Comprobar si watchPosition se detuvo o quedó congelado en segundo plano y reanudarlo
-        const staleFix =
-          state.tracking.lastGeoFixAt > 0 &&
-          Date.now() - state.tracking.lastGeoFixAt > TRACKING_MAX_HEARTBEAT_MS;
-        if (state.tracking.watchId === null || staleFix) {
-          ensureGeoWatchRunning(true);
+        // Detener seguimiento local y brújula al ocultarse la app para cuidar batería
+        stopLocalNavWatch();
+        stopCompassListeners();
+        return;
+      }
+
+      if (document.visibilityState === "visible") {
+        if (state.tracking.active) {
+          if (!state.tracking.wakeLock) {
+            requestWakeLock();
+          }
+          // Comprobar si watchPosition se detuvo o quedó congelado en segundo plano y reanudarlo
+          const staleFix =
+            state.tracking.lastGeoFixAt > 0 &&
+            Date.now() - state.tracking.lastGeoFixAt > TRACKING_MAX_HEARTBEAT_MS;
+          if (state.tracking.watchId === null || staleFix) {
+            ensureGeoWatchRunning(true);
+          }
+        } else if (state.nav.mode !== "libre") {
+          startLocalNavWatch();
+        }
+
+        if (state.nav.mode !== "libre" && state.nav.compassPermission === "granted") {
+          startCompassListeners();
         }
       }
     });
@@ -4979,6 +5587,9 @@
 
   function fitCourierBounds() {
     if (!state.map) return;
+    if (state.role === "mensajero" && state.nav.mode !== "libre") {
+      detachFollowModeToFree();
+    }
     const coords = getMyDeliveries()
       .map((d) => getActiveDeliveryInfo(d))
       .filter((info) => info.hasLocation)
@@ -5293,54 +5904,6 @@
 
     box.append(actions);
     return box;
-  }
-
-  function centerOnCourierPosition() {
-    if (state.role !== "mensajero" || !state.map) return;
-
-    const focusSelf = (lat, lng, accuracy) => {
-      updateCourierSelfGpsOnMap(lat, lng, accuracy);
-      const appView = $("app-view");
-      if (appView.classList.contains("mobile-mode-list")) {
-        setMobileViewMode("split");
-      }
-      window.setTimeout(() => {
-        state.map?.invalidateSize();
-        state.map?.setView([lat, lng], COURIER_STREET_ZOOM);
-      }, 60);
-    };
-
-    const known = state.tracking.lastKnownPos;
-    if (known && hasCoords(known.lat, known.lng)) {
-      focusSelf(known.lat, known.lng, known.accuracy);
-      return;
-    }
-
-    if (!("geolocation" in navigator)) {
-      showToast("Tu navegador no soporta ubicación GPS.", "error", 3200);
-      return;
-    }
-
-    const btn = $("btn-center-me");
-    if (btn) btn.disabled = true;
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        if (btn) btn.disabled = false;
-        const { latitude: lat, longitude: lng, accuracy } = pos.coords;
-        if (!hasCoords(lat, lng)) {
-          showToast("No se pudo obtener tu posición GPS.", "error", 3200);
-          return;
-        }
-        state.tracking.lastKnownPos = { lat, lng, accuracy };
-        focusSelf(lat, lng, accuracy);
-      },
-      () => {
-        if (btn) btn.disabled = false;
-        showToast("Activa la ubicación del celular para centrar en tu posición.", "error", 3600);
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
-    );
   }
 
   function updateAddLocZoomButtonsState() {
@@ -6023,6 +6586,7 @@
     closeCourierAddLocationModal();
     closeCourierCashModal();
     cancelPendingCashResetUndo();
+    resetCourierNavState();
     closeCourierMenu();
     $("config-warning").classList.add("hidden");
     $("app-view").classList.add("hidden");
@@ -6034,7 +6598,8 @@
     $("btn-menu-reset-cash")?.classList.add("hidden");
     $("courier-map-top-controls")?.classList.add("hidden");
     $("courier-map-controls")?.classList.add("hidden");
-    $("btn-center-me")?.classList.add("hidden");
+    $("btn-courier-follow-mode")?.classList.add("hidden");
+    $("btn-courier-recenter")?.classList.add("hidden");
     $("role-badge").classList.add("hidden");
     $("realtime-badge").classList.add("hidden");
     $("login-view").classList.remove("hidden");
@@ -6108,6 +6673,7 @@
     if (userRole === "farmacia") {
       closeCourierCashModal();
       cancelPendingCashResetUndo();
+      resetCourierNavState();
       state.cashEntries = [];
       $("btn-logout").classList.remove("hidden");
       $("courier-menu-wrap").classList.add("hidden");
@@ -6115,7 +6681,8 @@
       $("btn-menu-reset-cash")?.classList.add("hidden");
       $("courier-map-top-controls")?.classList.add("hidden");
       $("courier-map-controls")?.classList.add("hidden");
-      $("btn-center-me")?.classList.add("hidden");
+      $("btn-courier-follow-mode")?.classList.add("hidden");
+      $("btn-courier-recenter")?.classList.add("hidden");
       $("pharmacy-nav-tabs").classList.remove("hidden");
       if (state.deferredInstallPrompt) $("btn-install").classList.remove("hidden");
       if (!pharmacyWired) {
@@ -6153,7 +6720,8 @@
       $("mobile-view-tabs").classList.remove("hidden");
       $("courier-map-top-controls")?.classList.remove("hidden");
       $("courier-map-controls")?.classList.remove("hidden");
-      $("btn-center-me")?.classList.remove("hidden");
+      resetCourierNavState();
+      $("btn-courier-follow-mode")?.classList.remove("hidden");
 
       stopPharmacyLiveTick();
       clearCourierMarkers();
@@ -6226,6 +6794,7 @@
     }
 
     if (state.role === "mensajero") {
+      resetCourierNavState();
       await stopShiftTracking({ keepError: false, notify: false, clearPersisted: true });
       if (window.OfflineDB) await window.OfflineDB.clearAllOfflineData();
     }
