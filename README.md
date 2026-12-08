@@ -19,7 +19,7 @@ delivery_fast/
 ├── styles.css                  # Estilos limpios y mobile-first
 ├── app.js                      # Lógica de la app (Logística, Clientes, Mensajero, GPS/Wake Lock y Realtime)
 ├── map-kit.js                  # Módulo reutilizable de mapa (Leaflet + protomaps-leaflet + PMTiles + selector de ubicación)
-├── offline-db.js               # Almacenamiento IndexedDB (copia de entregas y cola offline del mensajero)
+├── offline-db.js               # Almacenamiento IndexedDB (entregas, colas offline y efectivo cobrado en el turno del mensajero)
 ├── config.js                   # Constantes editables: turnos, mensajeros, centro y ruta PMTiles
 ├── env.example.js              # Plantilla para las credenciales de Supabase
 ├── env.js                      # Claves locales de Supabase (ignorado por Git)
@@ -125,8 +125,14 @@ where email = 'mensajero4@frontepharma.com';
 - **Mensajero:** las entregas sin ubicación muestran **Sin ubicación** y el botón **📍 Agregar ubicación** (en lugar de **Navegar**), permitiendo usar GPS de alta precisión (con aviso si la precisión supera 50 m) o colocar un pin arrastrable en el mapa. Si la entrega ya tiene ubicación, el mensajero no puede modificarla.
 
 ### Información de pago opcional por pedido (RD$)
-- **Farmacia:** en **Nuevo pedido** o al editar un pedido pendiente puedes indicar de forma opcional y por separado el método (**Efectivo**, **Tarjeta** o **Transferencia**), el **Total a cobrar (RD$)** y, si es efectivo, el monto con que paga el cliente (con botones rápidos **Justo**, **500**, **1,000**, **2,000** y cálculo de devuelta en vivo). En transferencias pendientes puedes pulsar **Marcar transferencia confirmada** para actualizar al mensajero al instante. Nunca se almacenan números de tarjeta ni cuentas bancarias.
+- **Farmacia:** en **Nuevo pedido** o al editar un pedido pendiente puedes indicar de forma opcional y por separado el método (**Efectivo**, **Tarjeta** o **Transferencia**), el **Total a cobrar (RD$)** y, si es efectivo, el billete para la devuelta (con botones rápidos **Sin Devuelta**, **500**, **1,000**, **2,000** y cálculo de devuelta en vivo). En transferencias pendientes puedes pulsar **Marcar transferencia confirmada** para actualizar al mensajero al instante. Nunca se almacenan números de tarjeta ni cuentas bancarias.
 - **Mensajero:** ve solo los datos cargados (sin espacios vacíos) en la lista, en la ventana emergente del mapa y también **sin conexión** (guardados en IndexedDB). No puede editar los campos de pago; al marcar **Entregado** (un solo toque), los campos `pago_*` se limpian junto con `destino_*`.
+
+### Efectivo por entregar (solo informativo en el celular del mensajero)
+- **Cálculo 100 % local (IndexedDB):** cada vez que el mensajero marca como entregada una entrega en **efectivo** durante su turno activo (desde la lista o desde el mapa, con o sin internet), la app guarda un registro local en `cash_collected` (`entrega_id`, cliente, monto `pago_total` y hora) antes de limpiar los campos de pago. No se crea ninguna tabla ni columna en Supabase y la farmacia no tiene pestañas ni botones para esto.
+- **Reglas de suma:** suma únicamente el `pago_total` de entregas en **efectivo** con monto (la devuelta se queda con el cliente y no se resta). Tarjeta, transferencia y pedidos sin método de pago no suman. Las entregas en efectivo sin monto no suman, pero se cuentan aparte en el detalle como *"N entregas en efectivo sin monto (no incluidas)"*. Pulsar **Deshacer** elimina el registro y la clave `entrega_id` evita duplicados incluso al sincronizar sin conexión.
+- **Franja discreta y detalle:** con el turno activo, aparece siempre visible la franja **Efectivo por entregar: RD$ X** (oculta cuando el turno no está activo). Al tocarla se abre el detalle con la lista de entregas en efectivo del turno (cliente, hora, monto) y el total.
+- **Reinicio:** el contador se conserva aunque se recargue la página o se reinicie el celular durante el turno, vuelve automáticamente a `RD$ 0` al iniciar un turno nuevo, y ofrece en el menú **⋮** la opción **Reiniciar efectivo cobrado** (sin ventana de confirmación, con aviso **Deshacer** durante 6 segundos).
 
 ### Navegación sin señal en Google Maps (paso obligatorio en cada celular)
 El botón **🧭 Navegar** abre Google Maps con las coordenadas del destino. Para que la navegación giro a giro funcione incluso en zonas sin señal en Dajabón, cada mensajero debe descargar el área en Google Maps:

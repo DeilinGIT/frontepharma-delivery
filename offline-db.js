@@ -10,12 +10,13 @@
   "use strict";
 
   const DB_NAME = "frontepharma_offline_db";
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
 
   const STORES = {
     DELIVERIES: "deliveries",
     QUEUE: "delivery_queue",
     LOCATIONS: "location_queue",
+    CASH: "cash_collected",
     META: "meta"
   };
 
@@ -42,6 +43,9 @@
         }
         if (!db.objectStoreNames.contains(STORES.LOCATIONS)) {
           db.createObjectStore(STORES.LOCATIONS, { keyPath: "cliente_id" });
+        }
+        if (!db.objectStoreNames.contains(STORES.CASH)) {
+          db.createObjectStore(STORES.CASH, { keyPath: "entrega_id" });
         }
         if (!db.objectStoreNames.contains(STORES.META)) {
           db.createObjectStore(STORES.META, { keyPath: "key" });
@@ -170,6 +174,44 @@
     await runTx(STORES.LOCATIONS, "readwrite", (store) => store.clear());
   }
 
+  // ---- Efectivo cobrado en el turno actual (solo local, informativo) ----
+
+  async function putCashEntry(entry) {
+    if (!entry || !entry.entrega_id) return;
+    await runTx(STORES.CASH, "readwrite", (store) => {
+      store.put({
+        ...entry,
+        hora: entry.hora || new Date().toISOString()
+      });
+    });
+  }
+
+  async function getCashEntries(userId) {
+    const all = await runTx(STORES.CASH, "readonly", (store) => store.getAll());
+    if (!Array.isArray(all)) return [];
+    return all
+      .filter((item) => !userId || item.user_id === userId)
+      .sort((a, b) => String(a.hora || "").localeCompare(String(b.hora || "")));
+  }
+
+  async function deleteCashEntry(entregaId) {
+    if (!entregaId) return;
+    await runTx(STORES.CASH, "readwrite", (store) => store.delete(entregaId));
+  }
+
+  async function putManyCashEntries(entries) {
+    if (!Array.isArray(entries) || !entries.length) return;
+    await runTx(STORES.CASH, "readwrite", (store) => {
+      entries.forEach((entry) => {
+        if (entry && entry.entrega_id) store.put(entry);
+      });
+    });
+  }
+
+  async function clearCashEntries() {
+    await runTx(STORES.CASH, "readwrite", (store) => store.clear());
+  }
+
   // ---- Metadatos (sesión offline, última sincronización, IDs conocidos) ----
 
   async function setMeta(key, value) {
@@ -190,6 +232,7 @@
       clearCourierDeliveries(),
       clearQueue(),
       clearLocationQueue(),
+      clearCashEntries(),
       runTx(STORES.META, "readwrite", (store) => store.clear())
     ]);
   }
@@ -208,6 +251,11 @@
     removeQueuedLocationAction,
     updateQueuedLocationAction,
     clearLocationQueue,
+    putCashEntry,
+    getCashEntries,
+    deleteCashEntry,
+    putManyCashEntries,
+    clearCashEntries,
     setMeta,
     getMeta,
     deleteMeta,

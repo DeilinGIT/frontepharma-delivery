@@ -73,6 +73,9 @@
               <div id="menu-map-progress-bar" class="menu-progress-fill" style="width: 0%"></div>
             </div>
           </button>
+          <button id="btn-menu-reset-cash" type="button" class="menu-item hidden" role="menuitem">
+            ↺ Reiniciar efectivo cobrado
+          </button>
           <button id="btn-menu-end-shift" type="button" class="menu-item hidden" role="menuitem">
             ⏹ Terminar turno
           </button>
@@ -171,6 +174,17 @@
         Mapa
       </button>
     </div>
+
+    <!-- Franja discreta informativa de efectivo cobrado en el turno (solo mensajero con turno activo) -->
+    <button
+      id="courier-cash-bar"
+      type="button"
+      class="courier-cash-bar hidden"
+      aria-label="Ver detalle del efectivo por entregar"
+    >
+      <span id="courier-cash-bar-text" class="courier-cash-bar-text">Efectivo por entregar: RD$ 0</span>
+      <span class="courier-cash-bar-action" aria-hidden="true">Ver detalle ▸</span>
+    </button>
 
     <aside id="sidebar" class="sidebar">
       <!-- ================= PESTAÑA LOGÍSTICA (FARMACIA) ================= -->
@@ -796,6 +810,38 @@
         </button>
         <button id="btn-save-courier-loc" type="button" class="btn btn-success btn-lg" disabled>
           Guardar ubicación
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL MENSAJERO: DETALLE DE EFECTIVO POR ENTREGAR ================= -->
+  <div id="courier-cash-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cash-modal-title">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div>
+          <span class="subpanel-kicker">Resumen local del turno</span>
+          <h2 id="cash-modal-title">Efectivo por entregar</h2>
+        </div>
+        <button id="btn-close-cash-modal" type="button" class="modal-close-btn" aria-label="Cerrar ventana">
+          ×
+        </button>
+      </div>
+
+      <div class="modal-body stack-sm">
+        <div class="cash-total-box">
+          <span class="cash-total-label">Total por entregar a caja</span>
+          <strong id="cash-modal-total" class="cash-total-value">RD$ 0</strong>
+        </div>
+
+        <p id="cash-modal-no-amount" class="cash-no-amount-note hidden" role="status"></p>
+
+        <div id="cash-modal-list" class="cash-entry-list" aria-live="polite"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-cash-modal-close" type="button" class="btn btn-primary">
+          Cerrar
         </button>
       </div>
     </div>

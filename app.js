@@ -98,6 +98,9 @@
     pendingUndoMap: new Map(), // mensajero: cliente_id -> { client, info, timerId, toastEl, queuedOffline }
     pharmacyPendingUndoMap: new Map(), // farmacia: cliente_id -> { client, timerId, toastEl }
     inFlightDeliveries: new Set(),
+    cashEntries: [], // efectivo cobrado en el turno actual (solo local en IndexedDB)
+    cashModalOpen: false,
+    pendingCashResetUndo: null, // { snapshot, timerId, toastEl }
     isSyncing: false,
     isFlushingQueue: false,
     queueRetryTimer: null,
@@ -3758,6 +3761,301 @@
       menuEndShift?.classList.add("hidden");
       $("courier-idle-banner")?.classList.add("hidden");
     }
+
+    renderCourierCashUI();
+  }
+
+  // ---- Contador local de efectivo cobrado en el turno (solo mensajero, informativo) ----
+
+  function formatCashEntryTime(isoString) {
+    if (!isoString) return "";
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) return "";
+    try {
+      return date.toLocaleTimeString("es-DO", {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    } catch {
+      return date.toTimeString().slice(0, 5);
+    }
+  }
+
+  function computeCashSummary(entries) {
+    let total = 0;
+    let withAmountCount = 0;
+    let noAmountCount = 0;
+
+    (entries || []).forEach((item) => {
+      const monto = toValidMoneyOrNull(item?.monto);
+      if (!item?.sin_monto && monto !== null) {
+        total = Math.round((total + monto) * 100) / 100;
+        withAmountCount += 1;
+      } else {
+        noAmountCount += 1;
+      }
+    });
+
+    return { total, withAmountCount, noAmountCount };
+  }
+
+  function cancelPendingCashResetUndo() {
+    if (!state.pendingCashResetUndo) return;
+    clearTimeout(state.pendingCashResetUndo.timerId);
+    state.pendingCashResetUndo.toastEl?.remove();
+    state.pendingCashResetUndo = null;
+  }
+
+  function renderCourierCashModal() {
+    if (!state.cashModalOpen) return;
+    const totalEl = $("cash-modal-total");
+    const noAmountEl = $("cash-modal-no-amount");
+    const listEl = $("cash-modal-list");
+    if (!totalEl || !noAmountEl || !listEl) return;
+
+    const summary = computeCashSummary(state.cashEntries);
+    totalEl.textContent = formatDOP(summary.total) || "RD$ 0";
+
+    if (summary.noAmountCount > 0) {
+      noAmountEl.textContent =
+        summary.noAmountCount === 1
+          ? "1 entrega en efectivo sin monto (no incluida)"
+          : `${summary.noAmountCount} entregas en efectivo sin monto (no incluidas)`;
+      noAmountEl.classList.remove("hidden");
+    } else {
+      noAmountEl.textContent = "";
+      noAmountEl.classList.add("hidden");
+    }
+
+    listEl.replaceChildren();
+
+    if (!state.cashEntries.length) {
+      listEl.append(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("strong", { textContent: "Sin entregas en efectivo en este turno" }),
+          el("span", {
+            textContent:
+              "Las entregas cobradas en efectivo aparecerán aquí automáticamente."
+          })
+        )
+      );
+      return;
+    }
+
+    state.cashEntries.forEach((entry) => {
+      const monto = toValidMoneyOrNull(entry.monto);
+      const isMissing = Boolean(entry.sin_monto) || monto === null;
+      const timeLabel = formatCashEntryTime(entry.hora);
+
+      const row = el(
+        "div",
+        { className: "cash-entry-row" },
+        el(
+          "div",
+          { className: "cash-entry-info" },
+          el("span", {
+            className: "cash-entry-name",
+            textContent: entry.cliente_nombre || "Cliente"
+          }),
+          timeLabel
+            ? el("span", { className: "cash-entry-time", textContent: timeLabel })
+            : null
+        ),
+        el("span", {
+          className: `cash-entry-amount${isMissing ? " is-missing" : ""}`,
+          textContent: isMissing ? "Sin monto" : formatDOP(monto)
+        })
+      );
+
+      listEl.append(row);
+    });
+  }
+
+  function renderCourierCashUI() {
+    const bar = $("courier-cash-bar");
+    const textEl = $("courier-cash-bar-text");
+    const menuResetBtn = $("btn-menu-reset-cash");
+    const visible = state.role === "mensajero" && state.tracking.active;
+
+    if (bar) {
+      const wasHidden = bar.classList.contains("hidden");
+      bar.classList.toggle("hidden", !visible);
+      if (visible && textEl) {
+        const summary = computeCashSummary(state.cashEntries);
+        textEl.textContent = `Efectivo por entregar: ${formatDOP(summary.total) || "RD$ 0"}`;
+      }
+      if (wasHidden !== !visible && state.map) {
+        window.setTimeout(() => state.map?.invalidateSize(), 60);
+      }
+    }
+
+    if (menuResetBtn) {
+      menuResetBtn.classList.toggle("hidden", !visible);
+    }
+
+    if (!visible && state.cashModalOpen) {
+      closeCourierCashModal();
+    } else if (state.cashModalOpen) {
+      renderCourierCashModal();
+    }
+  }
+
+  function openCourierCashModal() {
+    if (state.role !== "mensajero" || !state.tracking.active) return;
+    state.cashModalOpen = true;
+    renderCourierCashModal();
+    $("courier-cash-modal")?.classList.remove("hidden");
+  }
+
+  function closeCourierCashModal() {
+    state.cashModalOpen = false;
+    $("courier-cash-modal")?.classList.add("hidden");
+  }
+
+  async function loadCourierCashEntries() {
+    if (state.role !== "mensajero" || !window.OfflineDB || !state.userId) {
+      state.cashEntries = [];
+      renderCourierCashUI();
+      return;
+    }
+    try {
+      const rows = await window.OfflineDB.getCashEntries(state.userId);
+      state.cashEntries = Array.isArray(rows) ? rows : [];
+    } catch (err) {
+      console.warn("No se pudo leer el efectivo cobrado en IndexedDB:", err);
+      state.cashEntries = [];
+    }
+    renderCourierCashUI();
+  }
+
+  function recordCashForDelivery(client) {
+    if (state.role !== "mensajero" || !state.tracking.active || !client || !client.id) return;
+    const metodo = String(client.pago_metodo || "").trim().toLowerCase();
+    if (metodo !== "efectivo") return;
+
+    // El monto es pago_total (la devuelta se queda con el cliente y no se resta aparte)
+    const monto = toValidMoneyOrNull(client.pago_total);
+    const activeShift = readActiveShift();
+    const record = {
+      entrega_id: client.id,
+      user_id: state.userId || null,
+      shift_started_at: activeShift?.startedAt || Date.now(),
+      cliente_nombre: String(client.nombre || "Cliente").trim() || "Cliente",
+      monto,
+      sin_monto: monto === null,
+      hora: new Date().toISOString()
+    };
+
+    // Evitar duplicados por entrega_id en memoria e IndexedDB
+    const idx = state.cashEntries.findIndex((e) => e.entrega_id === record.entrega_id);
+    if (idx >= 0) {
+      state.cashEntries[idx] = record;
+    } else {
+      state.cashEntries.push(record);
+    }
+
+    renderCourierCashUI();
+
+    if (window.OfflineDB) {
+      window.OfflineDB.putCashEntry(record).catch((err) => {
+        console.warn("No se pudo guardar el registro de efectivo:", err);
+      });
+    }
+  }
+
+  function removeCashForDelivery(clientId) {
+    if (!clientId) return;
+    const beforeLen = state.cashEntries.length;
+    state.cashEntries = state.cashEntries.filter((e) => e.entrega_id !== clientId);
+    if (state.cashEntries.length !== beforeLen) {
+      renderCourierCashUI();
+    }
+    if (window.OfflineDB) {
+      window.OfflineDB.deleteCashEntry(clientId).catch((err) => {
+        console.warn("No se pudo eliminar el registro de efectivo:", err);
+      });
+    }
+  }
+
+  function showCashResetUndoToast(onUndo) {
+    const container = $("toast-container");
+    if (!container) return null;
+
+    const undoBtn = el("button", {
+      type: "button",
+      className: "toast-undo-btn",
+      textContent: "Deshacer",
+      onClick: () => onUndo()
+    });
+
+    const toast = el(
+      "div",
+      { className: "toast toast-undo", dataset: { undoType: "cash-reset" } },
+      el("span", { textContent: "Efectivo cobrado reiniciado" }),
+      undoBtn
+    );
+
+    container.append(toast);
+    return toast;
+  }
+
+  async function undoCourierCashReset() {
+    const pending = state.pendingCashResetUndo;
+    if (!pending) return;
+
+    clearTimeout(pending.timerId);
+    pending.toastEl?.remove();
+    state.pendingCashResetUndo = null;
+
+    if (window.OfflineDB && pending.snapshot.length) {
+      try {
+        await window.OfflineDB.putManyCashEntries(pending.snapshot);
+      } catch (err) {
+        console.warn("No se pudo restaurar el efectivo cobrado:", err);
+      }
+      await loadCourierCashEntries();
+    } else {
+      // Preservar cualquier entrega marcada durante los 6 s junto con el snapshot
+      const byId = new Map();
+      pending.snapshot.forEach((e) => byId.set(e.entrega_id, e));
+      state.cashEntries.forEach((e) => byId.set(e.entrega_id, e));
+      state.cashEntries = [...byId.values()].sort((a, b) =>
+        String(a.hora || "").localeCompare(String(b.hora || ""))
+      );
+      renderCourierCashUI();
+    }
+  }
+
+  function resetCourierCashWithUndo() {
+    if (state.role !== "mensajero" || !state.tracking.active) return;
+    closeCourierMenu();
+    closeCourierCashModal();
+    cancelPendingCashResetUndo();
+
+    const snapshot = state.cashEntries.map((e) => ({ ...e }));
+    state.cashEntries = [];
+    renderCourierCashUI();
+
+    if (window.OfflineDB) {
+      window.OfflineDB.clearCashEntries().catch((err) => {
+        console.warn("No se pudo limpiar el efectivo cobrado:", err);
+      });
+    }
+
+    const toastEl = showCashResetUndoToast(() => {
+      undoCourierCashReset();
+    });
+
+    const timerId = window.setTimeout(() => {
+      if (state.pendingCashResetUndo) {
+        state.pendingCashResetUndo.toastEl?.remove();
+        state.pendingCashResetUndo = null;
+      }
+    }, UNDO_WINDOW_MS);
+
+    state.pendingCashResetUndo = { snapshot, timerId, toastEl };
   }
 
   async function requestWakeLock() {
@@ -3969,6 +4267,13 @@
 
     if (!isResumed && state.userId) {
       saveActiveShift(state.userId, Date.now());
+      cancelPendingCashResetUndo();
+      state.cashEntries = [];
+      if (window.OfflineDB) {
+        window.OfflineDB.clearCashEntries().catch((err) => {
+          console.warn("No se pudo reiniciar efectivo al iniciar turno:", err);
+        });
+      }
     }
 
     updateShiftToggleUI();
@@ -3977,6 +4282,7 @@
     startShiftTimers();
 
     if (isResumed) {
+      loadCourierCashEntries();
       // Marcar activo = true en el servidor al retomar (el primer fix actualizará lat/lng)
       syncShiftActiveFlagOnline();
     } else {
@@ -4050,6 +4356,8 @@
     await releaseWakeLock();
     clearCourierSelfGpsOnMap();
     closeCourierMenu();
+    closeCourierCashModal();
+    cancelPendingCashResetUndo();
     if (!options.keepError) setTrackingError("");
     updateShiftToggleUI();
 
@@ -4556,9 +4864,20 @@
       }
     });
 
+    $("btn-menu-reset-cash")?.addEventListener("click", () => {
+      resetCourierCashWithUndo();
+    });
+
     $("btn-menu-end-shift").addEventListener("click", () => {
       closeCourierMenu();
       stopShiftTracking({ keepError: false, notify: true });
+    });
+
+    $("courier-cash-bar")?.addEventListener("click", openCourierCashModal);
+    $("btn-close-cash-modal")?.addEventListener("click", closeCourierCashModal);
+    $("btn-cash-modal-close")?.addEventListener("click", closeCourierCashModal);
+    $("courier-cash-modal")?.addEventListener("click", (ev) => {
+      if (ev.target === $("courier-cash-modal")) closeCourierCashModal();
     });
 
     $("btn-menu-logout").addEventListener("click", () => {
@@ -4575,6 +4894,7 @@
       if (ev.key === "Escape") {
         closeCourierMenu();
         if (state.addLocModal.open) closeCourierAddLocationModal();
+        if (state.cashModalOpen) closeCourierCashModal();
       }
     });
 
@@ -4844,6 +5164,7 @@
       await refreshOfflineQueueState();
     }
 
+    removeCashForDelivery(clientId);
     renderCourierListAndMap();
   }
 
@@ -4882,6 +5203,9 @@
 
     // Registrar síncronamente antes de cualquier await (protección anti doble toque)
     state.pendingUndoMap.set(client.id, entry);
+
+    // Guardar efectivo cobrado localmente ANTES de limpiar los campos de pago
+    recordCashForDelivery(entry.client);
 
     if (isOfflineNow) {
       await enqueueOfflineDelivered(client, { commitAfter, scheduleRetry: false });
@@ -5697,6 +6021,8 @@
   function showLoginView() {
     closeClientModal();
     closeCourierAddLocationModal();
+    closeCourierCashModal();
+    cancelPendingCashResetUndo();
     closeCourierMenu();
     $("config-warning").classList.add("hidden");
     $("app-view").classList.add("hidden");
@@ -5704,6 +6030,8 @@
     $("pharmacy-nav-tabs").classList.add("hidden");
     $("btn-logout").classList.add("hidden");
     $("courier-menu-wrap").classList.add("hidden");
+    $("courier-cash-bar")?.classList.add("hidden");
+    $("btn-menu-reset-cash")?.classList.add("hidden");
     $("courier-map-top-controls")?.classList.add("hidden");
     $("courier-map-controls")?.classList.add("hidden");
     $("btn-center-me")?.classList.add("hidden");
@@ -5778,8 +6106,13 @@
     roleBadge.classList.remove("hidden");
 
     if (userRole === "farmacia") {
+      closeCourierCashModal();
+      cancelPendingCashResetUndo();
+      state.cashEntries = [];
       $("btn-logout").classList.remove("hidden");
       $("courier-menu-wrap").classList.add("hidden");
+      $("courier-cash-bar")?.classList.add("hidden");
+      $("btn-menu-reset-cash")?.classList.add("hidden");
       $("courier-map-top-controls")?.classList.add("hidden");
       $("courier-map-controls")?.classList.add("hidden");
       $("btn-center-me")?.classList.add("hidden");
@@ -5797,8 +6130,10 @@
       const shouldResumeShift = hasActiveShiftForUser(session.user.id);
       if (shouldResumeShift) {
         state.tracking.active = true;
+        await loadCourierCashEntries();
       } else {
         state.tracking.active = false;
+        state.cashEntries = [];
       }
       setTrackingError("");
       updateShiftToggleUI();
@@ -5901,6 +6236,8 @@
     stopPharmacyLiveTick();
     closeClientModal();
     closeCourierAddLocationModal();
+    closeCourierCashModal();
+    cancelPendingCashResetUndo();
     closeCourierMenu();
     if (state.channel && state.sb) {
       await state.sb.removeChannel(state.channel);
@@ -5925,6 +6262,7 @@
     state.offlineLocationQueueIds.clear();
     state.offlineLocationQueueCount = 0;
     state.offlineQueueCount = 0;
+    state.cashEntries = [];
     $("clients-list")?.replaceChildren();
     $("logistics-pending-list")?.replaceChildren();
     $("courier-list")?.replaceChildren();
