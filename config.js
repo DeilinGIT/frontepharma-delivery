@@ -15,6 +15,9 @@ window.APP_CONFIG = Object.freeze({
   PMTILES_URL: "./maps/dajabon.pmtiles",
   MAP_CACHE_NAME: "frontepharma-map-v1",
 
+  // Segundos sin tocar el mapa antes de volver a centrar en modos "Seguir" y "Rumbo"
+  FOLLOW_RECENTER_SECONDS: 2,
+
   // 2 turnos, máximo 2 mensajeros por turno.
   // Cambia los nombres aquí y se actualizarán en toda la app.
   TURNOS: {

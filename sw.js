@@ -1,4 +1,4 @@
-const APP_CACHE_VERSION = "v28";
+const APP_CACHE_VERSION = "v31";
 const APP_CACHE_NAME = `frontepharma-app-${APP_CACHE_VERSION}`;
 const MAP_CACHE_NAME = "frontepharma-map-v1";
 

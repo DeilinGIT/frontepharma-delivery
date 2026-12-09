@@ -148,6 +148,9 @@
       mode: "libre", // "libre" | "seguir" | "rumbo"
       lastActiveMode: null, // último modo activo para el botón "Recentrar"
       showRecenter: false,
+      followPaused: false, // pausado temporalmente al tocar/arrastrar el mapa en Seguir/Rumbo
+      autoRecenterTimer: null,
+      isUserInteractingWithMap: false,
       localWatchId: null,
       compassListening: false,
       compassPermission: "unknown", // "unknown" | "granted" | "denied" | "unsupported"
@@ -737,7 +740,19 @@
       state.map.on("zoomend", updateCourierZoomButtonsState);
       state.map.on("dragstart", () => {
         if (state.role === "mensajero" && state.nav.mode !== "libre") {
-          detachFollowModeToFree();
+          state.nav.isUserInteractingWithMap = true;
+          pauseFollowTemporarily({ startTimerNow: false });
+        }
+      });
+      state.map.on("dragend", () => {
+        state.nav.isUserInteractingWithMap = false;
+        if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+          scheduleAutoRecenter();
+        }
+      });
+      state.map.on("popupclose", () => {
+        if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+          scheduleAutoRecenter();
         }
       });
       state.map.on("rotate", () => {
@@ -747,7 +762,9 @@
           state.nav.userMultiTouchActive ||
           (!state.nav.isProgrammaticBearingCall && Date.now() > state.nav.programmaticRotateUntil);
         if (state.role === "mensajero" && state.nav.mode !== "libre" && isUserRotate) {
-          detachFollowModeToFree();
+          pauseFollowTemporarily({
+            startTimerNow: !state.nav.isUserInteractingWithMap && !state.nav.userMultiTouchActive
+          });
         }
       });
 
@@ -756,20 +773,56 @@
         if (ev.touches && ev.touches.length >= 2) {
           state.nav.userMultiTouchActive = true;
         }
+        if (state.role === "mensajero" && state.nav.mode !== "libre") {
+          state.nav.isUserInteractingWithMap = true;
+          if (state.nav.followPaused) clearAutoRecenterTimer();
+        }
       };
       const onTouchEnd = (ev) => {
         if (!ev.touches || ev.touches.length < 2) {
           state.nav.userMultiTouchActive = false;
         }
+        if (!ev.touches || ev.touches.length === 0) {
+          state.nav.isUserInteractingWithMap = false;
+          if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+            scheduleAutoRecenter();
+          }
+        }
+      };
+      const onMouseDown = () => {
+        if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+          state.nav.isUserInteractingWithMap = true;
+          clearAutoRecenterTimer();
+        }
+      };
+      const onWindowMouseUp = () => {
+        if (state.nav.isUserInteractingWithMap) {
+          state.nav.isUserInteractingWithMap = false;
+          if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+            scheduleAutoRecenter();
+          }
+        }
+      };
+      const onWheel = () => {
+        if (state.role === "mensajero" && state.nav.mode !== "libre" && state.nav.followPaused) {
+          scheduleAutoRecenter();
+        }
       };
       containerEl.addEventListener("touchstart", onTouchStart, { passive: true });
       containerEl.addEventListener("touchend", onTouchEnd, { passive: true });
       containerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      containerEl.addEventListener("mousedown", onMouseDown, { passive: true });
+      containerEl.addEventListener("wheel", onWheel, { passive: true });
+      window.addEventListener("mouseup", onWindowMouseUp, { passive: true });
       state.nav.touchCleanup = () => {
         containerEl.removeEventListener("touchstart", onTouchStart);
         containerEl.removeEventListener("touchend", onTouchEnd);
         containerEl.removeEventListener("touchcancel", onTouchEnd);
+        containerEl.removeEventListener("mousedown", onMouseDown);
+        containerEl.removeEventListener("wheel", onWheel);
+        window.removeEventListener("mouseup", onWindowMouseUp);
         state.nav.userMultiTouchActive = false;
+        state.nav.isUserInteractingWithMap = false;
       };
 
       const preferred = readPreferredMapLayer();
@@ -3856,17 +3909,90 @@
     updateCourierSelfArrowRotation({ immediate: true });
   }
 
-  function applyNavCameraUpdate(options = { immediate: false }) {
+  function getFollowRecenterDelayMs() {
+    const sec = Number(CONFIG.FOLLOW_RECENTER_SECONDS);
+    if (Number.isFinite(sec) && sec > 0) return Math.round(sec * 1000);
+    return 2000;
+  }
+
+  function clearAutoRecenterTimer() {
+    if (state.nav.autoRecenterTimer) {
+      clearTimeout(state.nav.autoRecenterTimer);
+      state.nav.autoRecenterTimer = null;
+    }
+  }
+
+  function resumeFollowAfterPause() {
+    clearAutoRecenterTimer();
     if (
       state.role !== "mensajero" ||
       !state.map ||
       state.nav.mode === "libre" ||
+      !state.nav.followPaused ||
+      state.nav.isUserInteractingWithMap ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    // Si el mensajero tiene una ventana emergente abierta, esperar a que la cierre
+    if (state.map._popup && typeof state.map._popup.isOpen === "function" && state.map._popup.isOpen()) {
+      return;
+    }
+    state.nav.followPaused = false;
+    state.nav.showRecenter = false;
+    updateCourierNavModeUI();
+    applyNavCameraUpdate({ immediate: true, preserveZoom: true });
+  }
+
+  function scheduleAutoRecenter() {
+    clearAutoRecenterTimer();
+    if (
+      state.role !== "mensajero" ||
+      state.nav.mode === "libre" ||
+      !state.nav.followPaused ||
+      state.nav.isUserInteractingWithMap ||
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    state.nav.autoRecenterTimer = window.setTimeout(() => {
+      state.nav.autoRecenterTimer = null;
+      resumeFollowAfterPause();
+    }, getFollowRecenterDelayMs());
+  }
+
+  function pauseFollowTemporarily(options = { startTimerNow: false }) {
+    if (state.role !== "mensajero" || state.nav.mode === "libre") return;
+    if (typeof state.map?._stopPitchBearingAnimation === "function") {
+      state.map._stopPitchBearingAnimation();
+    }
+    if (state.nav.cameraThrottleTimer) {
+      clearTimeout(state.nav.cameraThrottleTimer);
+      state.nav.cameraThrottleTimer = null;
+    }
+    state.nav.followPaused = true;
+    state.nav.showRecenter = true;
+    state.nav.lastActiveMode = state.nav.mode;
+    updateCourierNavModeUI();
+    clearAutoRecenterTimer();
+    if (options.startTimerNow && !state.nav.isUserInteractingWithMap) {
+      scheduleAutoRecenter();
+    }
+  }
+
+  function applyNavCameraUpdate(options = { immediate: false, preserveZoom: false }) {
+    if (
+      state.role !== "mensajero" ||
+      !state.map ||
+      state.nav.mode === "libre" ||
+      state.nav.followPaused ||
       document.visibilityState === "hidden"
     ) {
       return;
     }
 
     const immediate = Boolean(options.immediate);
+    const preserveZoom = Boolean(options.preserveZoom);
     state.nav.lastCameraUpdateAt = Date.now();
 
     const pos = state.tracking.lastKnownPos;
@@ -3880,8 +4006,10 @@
           setMobileViewMode("split");
         }
         const currentZoom = state.map.getZoom();
-        const targetZoom = Math.min(COURIER_MAP_MAX_ZOOM, Math.max(currentZoom, 17));
-        if (Math.abs(targetZoom - currentZoom) >= 0.5) {
+        const targetZoom = preserveZoom
+          ? currentZoom
+          : Math.min(COURIER_MAP_MAX_ZOOM, Math.max(currentZoom, 17));
+        if (!preserveZoom && Math.abs(targetZoom - currentZoom) >= 0.5) {
           state.map.setView([pos.lat, pos.lng], targetZoom, { animate: true, duration: 0.35 });
         } else if (distM >= 1) {
           state.map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.35, easeLinearity: 0.5 });
@@ -3913,6 +4041,7 @@
       state.role !== "mensajero" ||
       !state.map ||
       state.nav.mode === "libre" ||
+      state.nav.followPaused ||
       document.visibilityState === "hidden"
     ) {
       return;
@@ -4179,6 +4308,8 @@
       requestCompassPermissionFromGesture();
     }
 
+    clearAutoRecenterTimer();
+    state.nav.followPaused = false;
     state.nav.mode = valid;
 
     if (valid !== "libre") {
@@ -4229,11 +4360,20 @@
 
   function recenterCourierMap() {
     if (state.role !== "mensajero") return;
+    if (state.nav.mode !== "libre" && state.nav.followPaused) {
+      clearAutoRecenterTimer();
+      state.nav.followPaused = false;
+      state.nav.showRecenter = false;
+      updateCourierNavModeUI();
+      applyNavCameraUpdate({ immediate: true, preserveZoom: true });
+      return;
+    }
     const target = state.nav.lastActiveMode || "seguir";
     setCourierNavMode(target, { fromUserGesture: true });
   }
 
   function resetCourierNavState() {
+    clearAutoRecenterTimer();
     if (state.nav.cameraThrottleTimer) {
       clearTimeout(state.nav.cameraThrottleTimer);
       state.nav.cameraThrottleTimer = null;
@@ -4243,6 +4383,8 @@
     state.nav.mode = "libre";
     state.nav.lastActiveMode = null;
     state.nav.showRecenter = false;
+    state.nav.followPaused = false;
+    state.nav.isUserInteractingWithMap = false;
     state.nav.compassHeading = null;
     state.nav.lastGpsHeading = null;
     state.nav.lastGpsHeadingAt = 0;
@@ -4350,22 +4492,66 @@
     }
   }
 
+  function normalizeCashEntry(raw) {
+    if (!raw || !raw.entrega_id) return null;
+
+    const pagoTotal = toValidMoneyOrNull(
+      raw.pago_total !== undefined ? raw.pago_total : raw.monto
+    );
+    const rawRecibido = toValidMoneyOrNull(
+      raw.monto_recibido !== undefined ? raw.monto_recibido : raw.pago_efectivo_recibido
+    );
+    // Regla: sumar lo recibido del cliente; si no se indicó billete pero sí pago_total, usar pago_total
+    const montoRecibido = rawRecibido !== null ? rawRecibido : pagoTotal;
+    const sinMonto = montoRecibido === null;
+    const devuelta =
+      montoRecibido !== null && pagoTotal !== null
+        ? Math.max(0, Math.round((montoRecibido - pagoTotal) * 100) / 100)
+        : null;
+
+    return {
+      ...raw,
+      pago_total: pagoTotal,
+      monto_recibido: montoRecibido,
+      devuelta,
+      monto: montoRecibido,
+      sin_monto: sinMonto
+    };
+  }
+
   function computeCashSummary(entries) {
-    let total = 0;
+    let totalRecibido = 0;
+    let totalDevuelta = 0;
+    let totalNeto = 0;
     let withAmountCount = 0;
     let noAmountCount = 0;
 
-    (entries || []).forEach((item) => {
-      const monto = toValidMoneyOrNull(item?.monto);
-      if (!item?.sin_monto && monto !== null) {
-        total = Math.round((total + monto) * 100) / 100;
+    (entries || []).forEach((raw) => {
+      const item = normalizeCashEntry(raw);
+      if (!item) return;
+
+      if (!item.sin_monto && item.monto_recibido !== null) {
+        totalRecibido = Math.round((totalRecibido + item.monto_recibido) * 100) / 100;
+        const dev = item.devuelta !== null ? item.devuelta : 0;
+        totalDevuelta = Math.round((totalDevuelta + dev) * 100) / 100;
+        const neto =
+          item.pago_total !== null
+            ? item.pago_total
+            : Math.max(0, Math.round((item.monto_recibido - dev) * 100) / 100);
+        totalNeto = Math.round((totalNeto + neto) * 100) / 100;
         withAmountCount += 1;
       } else {
         noAmountCount += 1;
       }
     });
 
-    return { total, withAmountCount, noAmountCount };
+    return {
+      totalRecibido,
+      totalDevuelta,
+      totalNeto,
+      withAmountCount,
+      noAmountCount
+    };
   }
 
   function cancelPendingCashResetUndo() {
@@ -4377,13 +4563,17 @@
 
   function renderCourierCashModal() {
     if (!state.cashModalOpen) return;
-    const totalEl = $("cash-modal-total");
+    const totalReceivedEl = $("cash-modal-total-received");
+    const totalChangeEl = $("cash-modal-total-change");
+    const totalNetEl = $("cash-modal-total-net");
     const noAmountEl = $("cash-modal-no-amount");
     const listEl = $("cash-modal-list");
-    if (!totalEl || !noAmountEl || !listEl) return;
+    if (!totalReceivedEl || !totalChangeEl || !totalNetEl || !noAmountEl || !listEl) return;
 
     const summary = computeCashSummary(state.cashEntries);
-    totalEl.textContent = formatDOP(summary.total) || "RD$ 0";
+    totalReceivedEl.textContent = formatDOP(summary.totalRecibido) || "RD$ 0";
+    totalChangeEl.textContent = formatDOP(summary.totalDevuelta) || "RD$ 0";
+    totalNetEl.textContent = formatDOP(summary.totalNeto) || "RD$ 0";
 
     if (summary.noAmountCount > 0) {
       noAmountEl.textContent =
@@ -4413,32 +4603,38 @@
       return;
     }
 
-    state.cashEntries.forEach((entry) => {
-      const monto = toValidMoneyOrNull(entry.monto);
-      const isMissing = Boolean(entry.sin_monto) || monto === null;
+    state.cashEntries.forEach((raw) => {
+      const entry = normalizeCashEntry(raw);
+      if (!entry) return;
       const timeLabel = formatCashEntryTime(entry.hora);
 
-      const row = el(
+      const topRow = el(
         "div",
-        { className: "cash-entry-row" },
-        el(
-          "div",
-          { className: "cash-entry-info" },
-          el("span", {
-            className: "cash-entry-name",
-            textContent: entry.cliente_nombre || "Cliente"
-          }),
-          timeLabel
-            ? el("span", { className: "cash-entry-time", textContent: timeLabel })
-            : null
-        ),
+        { className: "cash-entry-top" },
         el("span", {
-          className: `cash-entry-amount${isMissing ? " is-missing" : ""}`,
-          textContent: isMissing ? "Sin monto" : formatDOP(monto)
-        })
+          className: "cash-entry-name",
+          textContent: entry.cliente_nombre || "Cliente"
+        }),
+        timeLabel ? el("span", { className: "cash-entry-time", textContent: timeLabel }) : null
       );
 
-      listEl.append(row);
+      let detailNode;
+      if (entry.sin_monto || entry.monto_recibido === null) {
+        detailNode = el("span", {
+          className: "cash-entry-amount is-missing",
+          textContent: "Sin monto"
+        });
+      } else {
+        const recText = formatDOP(entry.monto_recibido) || "RD$ 0";
+        const devText = entry.devuelta !== null ? formatDOP(entry.devuelta) || "RD$ 0" : "—";
+        const cobText = entry.pago_total !== null ? formatDOP(entry.pago_total) || "RD$ 0" : "—";
+        detailNode = el("span", {
+          className: "cash-entry-breakdown",
+          textContent: `recibido ${recText}, devuelta ${devText}, cobrado ${cobText}`
+        });
+      }
+
+      listEl.append(el("div", { className: "cash-entry-row" }, topRow, detailNode));
     });
   }
 
@@ -4453,7 +4649,7 @@
       bar.classList.toggle("hidden", !visible);
       if (visible && textEl) {
         const summary = computeCashSummary(state.cashEntries);
-        textEl.textContent = `Efectivo por entregar: ${formatDOP(summary.total) || "RD$ 0"}`;
+        textEl.textContent = `Efectivo por entregar: ${formatDOP(summary.totalRecibido) || "RD$ 0"}`;
       }
       if (wasHidden !== !visible && state.map) {
         window.setTimeout(() => state.map?.invalidateSize(), 60);
@@ -4491,7 +4687,25 @@
     }
     try {
       const rows = await window.OfflineDB.getCashEntries(state.userId);
-      state.cashEntries = Array.isArray(rows) ? rows : [];
+      const normalized = [];
+      const toPersist = [];
+      (Array.isArray(rows) ? rows : []).forEach((raw) => {
+        const norm = normalizeCashEntry(raw);
+        if (!norm) return;
+        normalized.push(norm);
+        const changed =
+          raw.monto_recibido !== norm.monto_recibido ||
+          raw.pago_total !== norm.pago_total ||
+          raw.devuelta !== norm.devuelta ||
+          raw.sin_monto !== norm.sin_monto;
+        if (changed) toPersist.push(norm);
+      });
+      state.cashEntries = normalized;
+      if (toPersist.length) {
+        window.OfflineDB.putManyCashEntries(toPersist).catch((err) => {
+          console.warn("No se pudieron recalcular registros de efectivo en IndexedDB:", err);
+        });
+      }
     } catch (err) {
       console.warn("No se pudo leer el efectivo cobrado en IndexedDB:", err);
       state.cashEntries = [];
@@ -4504,18 +4718,20 @@
     const metodo = String(client.pago_metodo || "").trim().toLowerCase();
     if (metodo !== "efectivo") return;
 
-    // El monto es pago_total (la devuelta se queda con el cliente y no se resta aparte)
-    const monto = toValidMoneyOrNull(client.pago_total);
+    const pagoTotal = toValidMoneyOrNull(client.pago_total);
+    const pagoEfectivoRecibido = toValidMoneyOrNull(client.pago_efectivo_recibido);
     const activeShift = readActiveShift();
-    const record = {
+    const record = normalizeCashEntry({
       entrega_id: client.id,
       user_id: state.userId || null,
       shift_started_at: activeShift?.startedAt || Date.now(),
       cliente_nombre: String(client.nombre || "Cliente").trim() || "Cliente",
-      monto,
-      sin_monto: monto === null,
+      pago_total: pagoTotal,
+      pago_efectivo_recibido: pagoEfectivoRecibido,
+      monto_recibido: pagoEfectivoRecibido !== null ? pagoEfectivoRecibido : pagoTotal,
       hora: new Date().toISOString()
-    };
+    });
+    if (!record) return;
 
     // Evitar duplicados por entrega_id en memoria e IndexedDB
     const idx = state.cashEntries.findIndex((e) => e.entrega_id === record.entrega_id);
@@ -5541,6 +5757,7 @@
       if (state.role !== "mensajero") return;
 
       if (document.visibilityState === "hidden") {
+        clearAutoRecenterTimer();
         if (state.nav.cameraThrottleTimer) {
           clearTimeout(state.nav.cameraThrottleTimer);
           state.nav.cameraThrottleTimer = null;
@@ -5569,6 +5786,9 @@
 
         if (state.nav.mode !== "libre" && state.nav.compassPermission === "granted") {
           startCompassListeners();
+        }
+        if (state.nav.mode !== "libre" && state.nav.followPaused) {
+          scheduleAutoRecenter();
         }
       }
     });

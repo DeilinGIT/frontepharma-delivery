@@ -843,14 +843,24 @@
       </div>
 
       <div class="modal-body stack-sm">
-        <div class="cash-total-box">
-          <span class="cash-total-label">Total por entregar a caja</span>
-          <strong id="cash-modal-total" class="cash-total-value">RD$ 0</strong>
-        </div>
-
         <p id="cash-modal-no-amount" class="cash-no-amount-note hidden" role="status"></p>
 
         <div id="cash-modal-list" class="cash-entry-list" aria-live="polite"></div>
+
+        <div id="cash-modal-totals" class="cash-totals-card">
+          <div class="cash-total-row is-primary">
+            <span class="cash-total-label">Total recibido de clientes</span>
+            <strong id="cash-modal-total-received" class="cash-total-value">RD$ 0</strong>
+          </div>
+          <div class="cash-total-row">
+            <span class="cash-total-sublabel">Devuelta entregada</span>
+            <strong id="cash-modal-total-change" class="cash-total-subvalue">RD$ 0</strong>
+          </div>
+          <div class="cash-total-row">
+            <span class="cash-total-sublabel">Neto cobrado</span>
+            <strong id="cash-modal-total-net" class="cash-total-subvalue">RD$ 0</strong>
+          </div>
+        </div>
       </div>
 
       <div class="modal-footer">

@@ -2202,7 +2202,7 @@ select:focus {
 .courier-map-controls {
   position: absolute;
   right: 12px;
-  bottom: 28px;
+  bottom: 136px;
   z-index: 410;
   display: flex;
   flex-direction: column;
@@ -2407,7 +2407,7 @@ select:focus {
 }
 
 .app-shell.is-courier.mobile-mode-split .courier-map-controls {
-  bottom: 22px;
+  bottom: 92px;
   gap: 6px;
 }
 
@@ -2500,9 +2500,16 @@ select:focus {
   font-weight: 700;
 }
 
-.map-pane.has-satellite .map-center-controls,
-.map-pane.has-satellite .courier-map-controls {
+.map-pane.has-satellite .map-center-controls {
   bottom: 48px;
+}
+
+.map-pane.has-satellite .courier-map-controls {
+  bottom: 144px;
+}
+
+.app-shell.is-courier.mobile-mode-split .map-pane.has-satellite .courier-map-controls {
+  bottom: 96px;
 }
 
 .add-loc-map-wrap.has-satellite .modal-zoom-controls {
@@ -2972,27 +2979,51 @@ select:focus {
 }
 
 /* Modal de detalle de efectivo por entregar */
-.cash-total-box {
+.cash-totals-card {
   background: #f0fdf4;
   border: 1px solid #86efac;
   border-radius: var(--radius-md);
   padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cash-total-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
+.cash-total-row.is-primary {
+  padding-bottom: 8px;
+  border-bottom: 1px solid #bbf7d0;
+}
+
 .cash-total-label {
-  font-size: 13px;
-  font-weight: 700;
-  color: #166534;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #14532d;
 }
 
 .cash-total-value {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
   color: #14532d;
+  white-space: nowrap;
+}
+
+.cash-total-sublabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: #166534;
+}
+
+.cash-total-subvalue {
+  font-size: 14px;
+  font-weight: 700;
+  color: #166534;
   white-space: nowrap;
 }
 
@@ -3015,20 +3046,19 @@ select:focus {
 
 .cash-entry-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 4px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
 }
 
-.cash-entry-info {
+.cash-entry-top {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .cash-entry-name {
@@ -3043,17 +3073,19 @@ select:focus {
 .cash-entry-time {
   font-size: 12px;
   color: var(--text-muted);
-}
-
-.cash-entry-amount {
-  font-size: 14px;
-  font-weight: 800;
-  color: #166534;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
+.cash-entry-breakdown {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #166534;
+  line-height: 1.35;
+}
+
 .cash-entry-amount.is-missing {
+  align-self: flex-start;
   font-size: 12px;
   font-weight: 700;
   color: #92400e;
